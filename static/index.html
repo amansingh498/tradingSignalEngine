@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Aslan Trading Signal Engine | Institutional Confluence Terminal</title>
+  <link rel="stylesheet" href="/static/css/styles.css">
+</head>
+<body>
+
+  <!-- Top Sticky Header -->
+  <header class="top-header">
+    <div class="brand-section">
+      <div class="logo-badge">⚡</div>
+      <div>
+        <h1 class="brand-title">ASLAN SIGNAL ENGINE</h1>
+        <div class="brand-sub">Multi-Indicator Confluence Terminal</div>
+      </div>
+    </div>
+
+    <!-- Navigation Tabs -->
+    <div class="nav-tabs">
+      <button class="nav-tab-btn active" data-tab="liveTerminalTab">Live Terminal</button>
+      <button class="nav-tab-btn" data-tab="backtestTab">Backtesting Lab</button>
+    </div>
+
+    <!-- Right Controls -->
+    <div class="header-actions">
+      <div class="status-badge" id="wsStatusBadge">
+        <span class="status-dot" id="wsStatusDot"></span>
+        <span id="wsStatusText">Connecting...</span>
+      </div>
+      <button class="btn-icon" id="audioToggleBtn" title="Toggle audio alerts">🔊 Sound On</button>
+      <button class="btn-icon" id="openConfigBtn" title="Strategy Tuning">⚙️ Strategy Rules</button>
+    </div>
+  </header>
+
+  <!-- Watchlist Ticker Bar -->
+  <div class="watchlist-bar" id="watchlistBar">
+    <!-- Populated dynamically via JS -->
+  </div>
+
+  <!-- Main View Area -->
+  <main class="main-container">
+
+    <!-- TAB 1: Live Terminal -->
+    <div class="tab-content active" id="liveTerminalTab">
+      <div class="dashboard-grid">
+        
+        <!-- Left: Interactive TradingView Chart Card -->
+        <div class="glass-panel chart-card">
+          <div class="chart-toolbar">
+            <div class="chart-symbol-info">
+              <span class="active-symbol-title" id="activeSymbolTitle">BTC/USDT</span>
+              <span class="active-symbol-price" id="activeSymbolPrice" data-price="0">$0.00</span>
+            </div>
+
+            <!-- Timeframe selector -->
+            <div class="timeframe-group">
+              <button class="tf-btn" data-tf="1m">1m</button>
+              <button class="tf-btn" data-tf="5m">5m</button>
+              <button class="tf-btn active" data-tf="15m">15m</button>
+              <button class="tf-btn" data-tf="1h">1h</button>
+              <button class="tf-btn" data-tf="4h">4h</button>
+              <button class="tf-btn" data-tf="1d">1D</button>
+            </div>
+
+            <!-- Indicator Toggles -->
+            <div class="indicator-toggles">
+              <div class="toggle-pill active" data-ind="ema9">
+                <span class="pill-dot" style="background:#38bdf8;"></span> EMA 9
+              </div>
+              <div class="toggle-pill active" data-ind="ema21">
+                <span class="pill-dot" style="background:#fb923c;"></span> EMA 21
+              </div>
+              <div class="toggle-pill" data-ind="bb">
+                <span class="pill-dot" style="background:#a855f7;"></span> Bollinger Bands
+              </div>
+              <div class="toggle-pill active" data-ind="volume">
+                <span class="pill-dot" style="background:#26a69a;"></span> Volume
+              </div>
+            </div>
+          </div>
+
+          <!-- Chart Viewport -->
+          <div class="tv-chart-viewport" id="tvChartViewport"></div>
+        </div>
+
+        <!-- Right: Confluence Signal Sidebar -->
+        <div class="signal-sidebar">
+          
+          <!-- Verdict Card -->
+          <div class="glass-panel verdict-card">
+            <div class="verdict-header">
+              <h3>Confluence Verdict</h3>
+              <span id="meterConfidence" style="font-size:0.75rem; color:var(--text-muted); font-family:var(--font-mono);">Confidence: 0%</span>
+            </div>
+            
+            <div style="text-align: center;">
+              <div class="verdict-badge NEUTRAL" id="verdictBadge">EVALUATING</div>
+            </div>
+
+            <!-- Score Meter -->
+            <div class="confluence-meter">
+              <div class="meter-labels">
+                <span style="color:var(--bear-red);">BEARISH (-100%)</span>
+                <span id="meterScore" style="color:var(--accent-cyan); font-family:var(--font-mono); font-weight:700;">0%</span>
+                <span style="color:var(--bull-green);">BULLISH (+100%)</span>
+              </div>
+              <div class="meter-track">
+                <div class="meter-fill" id="meterFill" style="left: 50%; width: 0%;"></div>
+              </div>
+            </div>
+
+            <div class="confluence-stats">
+              <div class="stat-item">
+                <span class="stat-title">Trend State</span>
+                <span class="stat-value" id="trendState">RANGING</span>
+              </div>
+              <div class="stat-item">
+                <span class="stat-title">Risk : Reward</span>
+                <span class="stat-value" id="riskRewardRatio">1 : 1.5</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Dynamic Risk Matrix -->
+          <div class="glass-panel risk-matrix-card">
+            <h3>Dynamic Risk Matrix (ATR-Engine)</h3>
+            <div class="risk-grid">
+              <div class="risk-box entry">
+                <div class="risk-box-title">Entry Price</div>
+                <div class="risk-box-val" id="entryPriceVal">$0.00</div>
+              </div>
+              <div class="risk-box sl">
+                <div class="risk-box-title">Stop Loss</div>
+                <div class="risk-box-val" id="stopLossVal">$0.00</div>
+              </div>
+              <div class="risk-box tp">
+                <div class="risk-box-title">Take Profit 1 (1.5R)</div>
+                <div class="risk-box-val" id="tp1Val">$0.00</div>
+              </div>
+              <div class="risk-box tp">
+                <div class="risk-box-title">Take Profit 2 (2.5R)</div>
+                <div class="risk-box-val" id="tp2Val">$0.00</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Indicator Telemetry Metrics -->
+          <div class="glass-panel risk-matrix-card">
+            <h3>Technical Telemetry</h3>
+            <div class="risk-grid">
+              <div class="risk-box">
+                <div class="risk-box-title">RSI (14)</div>
+                <div class="risk-box-val" id="rsiVal">50.0</div>
+              </div>
+              <div class="risk-box">
+                <div class="risk-box-title">MACD Hist</div>
+                <div class="risk-box-val" id="macdVal">0.00</div>
+              </div>
+              <div class="risk-box">
+                <div class="risk-box-title">ATR Volatility</div>
+                <div class="risk-box-val" id="atrVal">$0.00</div>
+              </div>
+              <div class="risk-box">
+                <div class="risk-box-title">Relative Vol</div>
+                <div class="risk-box-val" id="relVolVal">1.0x</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Confluence Reasons Checklist -->
+          <div class="glass-panel reasons-card">
+            <h3>Confluence Factors</h3>
+            <ul class="reasons-list" id="reasonsList">
+              <!-- Populated dynamically via JS -->
+            </ul>
+          </div>
+
+        </div>
+
+      </div>
+    </div>
+
+    <!-- TAB 2: Strategy Backtesting Lab -->
+    <div class="tab-content" id="backtestTab">
+      
+      <!-- Backtest Configuration Bar -->
+      <div class="glass-panel backtest-controls-card">
+        <div class="input-field-group">
+          <label for="btSymbol">Pair</label>
+          <select id="btSymbol" class="styled-select">
+            <option value="BTC/USDT">BTC/USDT</option>
+            <option value="ETH/USDT">ETH/USDT</option>
+            <option value="SOL/USDT">SOL/USDT</option>
+            <option value="BNB/USDT">BNB/USDT</option>
+            <option value="XRP/USDT">XRP/USDT</option>
+            <option value="DOGE/USDT">DOGE/USDT</option>
+          </select>
+        </div>
+
+        <div class="input-field-group">
+          <label for="btTimeframe">Timeframe</label>
+          <select id="btTimeframe" class="styled-select">
+            <option value="5m">5m</option>
+            <option value="15m" selected>15m</option>
+            <option value="1h">1h</option>
+            <option value="4h">4h</option>
+            <option value="1d">1D</option>
+          </select>
+        </div>
+
+        <div class="input-field-group">
+          <label for="btCapital">Initial Capital ($)</label>
+          <input type="number" id="btCapital" class="styled-input" value="10000" step="500">
+        </div>
+
+        <div class="input-field-group">
+          <label for="btRisk">Risk Per Trade (%)</label>
+          <input type="number" id="btRisk" class="styled-input" value="2.0" step="0.5" min="0.5" max="10">
+        </div>
+
+        <div class="input-field-group">
+          <label for="btCandles">Sample Candles</label>
+          <input type="number" id="btCandles" class="styled-input" value="250" step="50" min="80" max="1000">
+        </div>
+
+        <button class="btn-primary" id="runBtBtn">Run Backtest</button>
+      </div>
+
+      <!-- Performance KPI Cards -->
+      <div class="kpi-grid">
+        <div class="glass-panel kpi-card">
+          <span class="kpi-label">Net Profit</span>
+          <span class="kpi-value" id="kpiNetProfit">+$0.00 (0%)</span>
+          <span class="kpi-sub" id="kpiFinalCapital">Equity: $10,000</span>
+        </div>
+        <div class="glass-panel kpi-card">
+          <span class="kpi-label">Win Rate</span>
+          <span class="kpi-value" id="kpiWinRate">0%</span>
+          <span class="kpi-sub" id="kpiWinRateSub">0W / 0L</span>
+        </div>
+        <div class="glass-panel kpi-card">
+          <span class="kpi-label">Profit Factor</span>
+          <span class="kpi-value" id="kpiProfitFactor">0.00</span>
+          <span class="kpi-sub">Gross Win / Gross Loss</span>
+        </div>
+        <div class="glass-panel kpi-card">
+          <span class="kpi-label">Max Drawdown</span>
+          <span class="kpi-value" id="kpiMaxDrawdown" style="color:var(--bear-red);">0.0%</span>
+          <span class="kpi-sub">Peak to Valley</span>
+        </div>
+      </div>
+
+      <!-- Equity Curve Chart -->
+      <div class="glass-panel" style="padding:16px; margin-bottom:16px; height:340px; display:flex; flex-direction:column;">
+        <h3 style="font-size:0.82rem; text-transform:uppercase; letter-spacing:0.08em; color:var(--text-muted); font-weight:700; margin-bottom:10px;">Portfolio Equity Curve</h3>
+        <div id="equityChartViewport" style="flex:1; width:100%; border-radius:8px; overflow:hidden;"></div>
+      </div>
+
+      <!-- Executed Trades Log -->
+      <div class="glass-panel trades-table-card">
+        <h3 style="font-size:0.82rem; text-transform:uppercase; letter-spacing:0.08em; color:var(--text-muted); font-weight:700; margin-bottom:14px;">Simulated Trade Execution History</h3>
+        <table class="trades-table">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Side</th>
+              <th>Entry Price</th>
+              <th>Exit Price</th>
+              <th>PnL ($ / %)</th>
+              <th>Outcome</th>
+              <th>Account Balance</th>
+            </tr>
+          </thead>
+          <tbody id="tradesTableBody">
+            <!-- Populated dynamically via JS -->
+          </tbody>
+        </table>
+      </div>
+
+    </div>
+
+  </main>
+
+  <!-- Strategy Tuning Modal -->
+  <div class="modal-overlay" id="configModal">
+    <div class="glass-panel modal-card">
+      <div class="modal-header">
+        <h3 style="font-size:1.1rem; font-weight:700;">Confluence Weightings & Risk Parameters</h3>
+        <button class="btn-icon" id="closeConfigBtn">✕</button>
+      </div>
+
+      <div class="config-sliders">
+        <div class="slider-row">
+          <div class="slider-label-row">
+            <span>EMA Cross (9/21) Weight</span>
+            <span id="valEma" style="color:var(--accent-cyan); font-family:var(--font-mono);">20</span>
+          </div>
+          <input type="range" class="config-slider" id="sliderEma" data-val-target="valEma" min="5" max="40" step="5" value="20">
+        </div>
+
+        <div class="slider-row">
+          <div class="slider-label-row">
+            <span>Supertrend Weight</span>
+            <span id="valSupertrend" style="color:var(--accent-cyan); font-family:var(--font-mono);">20</span>
+          </div>
+          <input type="range" class="config-slider" id="sliderSupertrend" data-val-target="valSupertrend" min="5" max="40" step="5" value="20">
+        </div>
+
+        <div class="slider-row">
+          <div class="slider-label-row">
+            <span>RSI Momentum Weight</span>
+            <span id="valRsi" style="color:var(--accent-cyan); font-family:var(--font-mono);">15</span>
+          </div>
+          <input type="range" class="config-slider" id="sliderRsi" data-val-target="valRsi" min="5" max="40" step="5" value="15">
+        </div>
+
+        <div class="slider-row">
+          <div class="slider-label-row">
+            <span>MACD Histogram Weight</span>
+            <span id="valMacd" style="color:var(--accent-cyan); font-family:var(--font-mono);">15</span>
+          </div>
+          <input type="range" class="config-slider" id="sliderMacd" data-val-target="valMacd" min="5" max="40" step="5" value="15">
+        </div>
+
+        <div class="slider-row">
+          <div class="slider-label-row">
+            <span>Bollinger Bands Weight</span>
+            <span id="valBollinger" style="color:var(--accent-cyan); font-family:var(--font-mono);">10</span>
+          </div>
+          <input type="range" class="config-slider" id="sliderBollinger" data-val-target="valBollinger" min="5" max="40" step="5" value="10">
+        </div>
+
+        <div class="slider-row">
+          <div class="slider-label-row">
+            <span>ATR Stop-Loss Multiplier</span>
+            <span id="valAtrSl" style="color:var(--accent-cyan); font-family:var(--font-mono);">1.5</span>
+          </div>
+          <input type="range" class="config-slider" id="sliderAtrSl" data-val-target="valAtrSl" min="1.0" max="3.0" step="0.1" value="1.5">
+        </div>
+      </div>
+
+      <div style="margin-top:24px; display:flex; justify-content:flex-end; gap:12px;">
+        <button class="btn-primary" id="saveConfigBtn" style="width:100%;">Save & Apply Live Rules</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Scripts -->
+  <script src="/static/js/lightweight-charts.js"></script>
+  <script src="/static/js/app.js"></script>
+</body>
+</html>

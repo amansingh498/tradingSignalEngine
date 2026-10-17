@@ -1,0 +1,267 @@
+"""
+FastAPI Server & Real-time WebSocket Hub for Trading Signal Engine.
+Coordinates data feeds, indicator calculations, confluence analysis, backtesting,
+and real-time streaming to the interactive frontend dashboard.
+"""
+import asyncio
+import json
+from contextlib import asynccontextmanager
+from typing import Dict, List, Set, Any, Optional
+
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Query
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from engine.indicators import compute_all_indicators
+from engine.confluence import ConfluenceEngine, ConfluenceConfig, SignalDetail
+from engine.data_feed import DataFeedManager, WATCHLIST_DEFAULTS
+from engine.backtester import StrategyBacktester
+
+
+class BacktestRequest(BaseModel):
+    symbol: str = "BTC/USDT"
+    timeframe: str = "15m"
+    candles_count: int = 250
+    initial_capital: float = 10000.0
+    risk_per_trade_pct: float = 2.0
+
+
+class ConfigUpdateRequest(BaseModel):
+    weight_ema_cross: Optional[float] = None
+    weight_macro_trend: Optional[float] = None
+    weight_supertrend: Optional[float] = None
+    weight_rsi: Optional[float] = None
+    weight_macd: Optional[float] = None
+    weight_bollinger: Optional[float] = None
+    weight_volume: Optional[float] = None
+    atr_sl_multiplier: Optional[float] = None
+    rr_tp1_multiplier: Optional[float] = None
+    rr_tp2_multiplier: Optional[float] = None
+
+
+class ConnectionManager:
+    def __init__(self):
+        self.active_connections: Set[WebSocket] = set()
+
+    async def connect(self, websocket: WebSocket):
+        await websocket.accept()
+        self.active_connections.add(websocket)
+
+    def disconnect(self, websocket: WebSocket):
+        self.active_connections.discard(websocket)
+
+    async def broadcast(self, message: dict):
+        if not self.active_connections:
+            return
+        dead = []
+        for connection in self.active_connections:
+            try:
+                await connection.send_text(json.dumps(message))
+            except Exception:
+                dead.append(connection)
+        for d in dead:
+            self.active_connections.discard(d)
+
+
+# Core state
+data_feed = DataFeedManager(exchange_id="binance")
+confluence_config = ConfluenceConfig()
+confluence_engine = ConfluenceEngine(confluence_config)
+backtester = StrategyBacktester(confluence_engine)
+ws_manager = ConnectionManager()
+latest_signals: Dict[str, Dict[str, Any]] = {}
+background_task: Optional[asyncio.Task] = None
+
+
+async def market_streaming_loop():
+    """Background engine loop updating market data and evaluating signals every 2 seconds."""
+    symbols = list(WATCHLIST_DEFAULTS.keys())
+    print("[Engine] Background streaming loop started.")
+    
+    while True:
+        try:
+            for symbol in symbols:
+                # Update candles for default 15m timeframe
+                df = await data_feed.get_candles(symbol, timeframe="15m", limit=120)
+                df_with_ind = compute_all_indicators(df)
+                
+                sig = confluence_engine.evaluate(df_with_ind, symbol=symbol, timeframe="15m")
+                if sig:
+                    sig_dict = sig.model_dump()
+                    latest_signals[symbol] = sig_dict
+
+                    # Broadcast tick & signal update to connected dashboard clients
+                    last_candle = df_with_ind.iloc[-1].to_dict()
+                    broadcast_payload = {
+                        "type": "TICK",
+                        "symbol": symbol,
+                        "timeframe": "15m",
+                        "price": sig_dict["price"],
+                        "candle": {
+                            "time": int(last_candle["timestamp"] / 1000),  # TV chart expects seconds
+                            "open": float(last_candle["open"]),
+                            "high": float(last_candle["high"]),
+                            "low": float(last_candle["low"]),
+                            "close": float(last_candle["close"]),
+                            "volume": float(last_candle["volume"]),
+                            "ema_9": float(last_candle.get("ema_9", last_candle["close"])),
+                            "ema_21": float(last_candle.get("ema_21", last_candle["close"]))
+                        },
+                        "signal": sig_dict
+                    }
+                    await ws_manager.broadcast(broadcast_payload)
+
+            await asyncio.sleep(2.0)
+        except asyncio.CancelledError:
+            break
+        except Exception as e:
+            print(f"[Engine] Streaming loop error: {e}")
+            await asyncio.sleep(2.0)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Preload initial candles
+    for sym in WATCHLIST_DEFAULTS.keys():
+        await data_feed.get_candles(sym, timeframe="15m", limit=120)
+    task = asyncio.create_task(market_streaming_loop())
+    yield
+    task.cancel()
+    await data_feed.close()
+
+
+app = FastAPI(title="Aslan Trading Signal Engine", version="1.0.0", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.mount("/static", StaticFiles(directory="static"), name="static")
+
+
+@app.get("/")
+async def root():
+    return FileResponse("static/index.html")
+
+
+@app.get("/api/markets")
+async def get_markets():
+    markets = []
+    for sym, base_price in WATCHLIST_DEFAULTS.items():
+        curr_price = data_feed.live_prices.get(sym, base_price)
+        pct_change = round(((curr_price - base_price) / base_price) * 100.0, 2)
+        sig = latest_signals.get(sym)
+        verdict = sig["verdict"] if sig else "NEUTRAL"
+        score = sig["score"] if sig else 0
+
+        markets.append({
+            "symbol": sym,
+            "price": curr_price,
+            "change_24h": pct_change,
+            "verdict": verdict,
+            "score": score
+        })
+    return {"markets": markets}
+
+
+@app.get("/api/candles")
+async def get_candles(symbol: str = Query("BTC/USDT"), timeframe: str = Query("15m"), limit: int = Query(150)):
+    df = await data_feed.get_candles(symbol=symbol, timeframe=timeframe, limit=limit)
+    df_ind = compute_all_indicators(df)
+    
+    sig = confluence_engine.evaluate(df_ind, symbol=symbol, timeframe=timeframe)
+    if sig:
+        latest_signals[symbol] = sig.model_dump()
+
+    candles_formatted = []
+    for _, row in df_ind.iterrows():
+        candles_formatted.append({
+            "time": int(row['timestamp'] / 1000),  # seconds for TradingView Lightweight Charts
+            "open": float(row['open']),
+            "high": float(row['high']),
+            "low": float(row['low']),
+            "close": float(row['close']),
+            "volume": float(row['volume']),
+            "ema_9": float(row['ema_9']),
+            "ema_21": float(row['ema_21']),
+            "ema_50": float(row['ema_50']),
+            "bb_upper": float(row['bb_upper']),
+            "bb_mid": float(row['bb_mid']),
+            "bb_lower": float(row['bb_lower']),
+            "rsi": float(row['rsi_14']),
+            "macd_hist": float(row['macd_hist'])
+        })
+
+    return {
+        "symbol": symbol,
+        "timeframe": timeframe,
+        "candles": candles_formatted,
+        "signal": sig.model_dump() if sig else None
+    }
+
+
+@app.get("/api/signals/latest")
+async def get_latest_signals():
+    return {"signals": latest_signals}
+
+
+@app.post("/api/backtest")
+async def run_backtest(req: BacktestRequest):
+    df = await data_feed.get_candles(symbol=req.symbol, timeframe=req.timeframe, limit=req.candles_count)
+    df_ind = compute_all_indicators(df)
+    results = backtester.run(
+        df_ind,
+        symbol=req.symbol,
+        timeframe=req.timeframe,
+        initial_capital=req.initial_capital,
+        risk_per_trade_pct=req.risk_per_trade_pct
+    )
+    return results
+
+
+@app.get("/api/strategy/config")
+async def get_config():
+    return confluence_config.model_dump()
+
+
+@app.post("/api/strategy/config")
+async def update_config(req: ConfigUpdateRequest):
+    global confluence_engine, backtester
+    req_dict = req.model_dump(exclude_unset=True)
+    for k, v in req_dict.items():
+        if v is not None:
+            setattr(confluence_config, k, v)
+    confluence_engine = ConfluenceEngine(confluence_config)
+    backtester = StrategyBacktester(confluence_engine)
+    return {"status": "updated", "config": confluence_config.model_dump()}
+
+
+@app.websocket("/ws")
+async def websocket_endpoint(websocket: WebSocket):
+    await ws_manager.connect(websocket)
+    try:
+        # Send initial snapshot immediately upon connection
+        await websocket.send_text(json.dumps({
+            "type": "SNAPSHOT",
+            "signals": latest_signals,
+            "prices": data_feed.live_prices
+        }))
+        while True:
+            # Keep listening for client commands if any (e.g. subscribe symbol)
+            data = await websocket.receive_text()
+            # client can ping or request immediate refresh
+    except WebSocketDisconnect:
+        ws_manager.disconnect(websocket)
+    except Exception:
+        ws_manager.disconnect(websocket)
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run("main:app", host="127.0.0.1", port=8000, reload=True)
