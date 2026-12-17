@@ -1,0 +1,16 @@
+{
+  "records": {
+    "data": [
+      {
+        "strikePrice": 1300,
+        "CE": { "openInterest": 42000, "changeinOpenInterest": 3000 },
+        "PE": { "openInterest": 54600, "changeinOpenInterest": 6000 }
+      },
+      {
+        "strikePrice": 1320,
+        "CE": { "openInterest": 38000, "changeinOpenInterest": 2000 },
+        "PE": { "openInterest": 49400, "changeinOpenInterest": 5000 }
+      }
+    ]
+  }
+}

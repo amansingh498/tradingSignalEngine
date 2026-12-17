@@ -1,0 +1,22 @@
+[
+  {
+    "seq_id": "1001",
+    "symbol": "RELIANCE",
+    "sm_isin": "INE002A01018",
+    "sm_name": "Reliance Industries Limited",
+    "desc": "Financial Results - Q3 PAT beats estimates by 14%, EBITDA beats estimates by 10%",
+    "attchmntText": "Reliance Industries reported Q3 consolidated net profit up 16% YoY, beating street consensus by 14% with strong retail and Jio margin expansion.",
+    "attchmntFile": "/corporate/files/reliance_q3_results.pdf",
+    "an_dt": "17-Dec-2026 10:15:00"
+  },
+  {
+    "seq_id": "1002",
+    "symbol": "LT",
+    "sm_isin": "INE018A01030",
+    "sm_name": "Larsen & Toubro Limited",
+    "desc": "Bagged order worth Rs 7500 crore for high speed rail infrastructure",
+    "attchmntText": "Larsen & Toubro has bagged a major EPC order worth Rs 7500 crore.",
+    "attchmntFile": "/corporate/files/lt_order.pdf",
+    "an_dt": "17-Dec-2026 11:00:00"
+  }
+]
