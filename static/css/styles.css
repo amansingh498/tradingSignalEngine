@@ -1276,3 +1276,35 @@ input[type="range"] {
   gap: 5px;
   margin-top: 10px;
 }
+
+/* Data Quality Badge (LIVE / SIMULATED / STALE) */
+.dq-badge {
+  font-size: 0.66rem;
+  font-weight: 800;
+  font-family: var(--font-mono);
+  padding: 2px 7px;
+  border-radius: 5px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  background: rgba(100, 116, 139, 0.2);
+  color: var(--text-muted);
+  border: 1px solid rgba(100, 116, 139, 0.35);
+}
+
+.dq-badge.LIVE {
+  background: rgba(16, 185, 129, 0.16);
+  color: var(--bull-green);
+  border-color: rgba(16, 185, 129, 0.4);
+}
+
+.dq-badge.SIMULATED {
+  background: rgba(245, 158, 11, 0.16);
+  color: var(--accent-amber);
+  border-color: rgba(245, 158, 11, 0.4);
+}
+
+.dq-badge.STALE {
+  background: rgba(244, 63, 94, 0.2);
+  color: var(--bear-red);
+  border-color: rgba(244, 63, 94, 0.45);
+}

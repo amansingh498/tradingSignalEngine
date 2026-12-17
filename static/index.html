@@ -62,6 +62,7 @@
             <div class="chart-symbol-info">
               <span class="active-symbol-title" id="activeSymbolTitle">RELIANCE</span>
               <span class="active-symbol-price" id="activeSymbolPrice" data-price="0">₹0.00</span>
+              <span class="dq-badge" id="dataQualityBadge" title="Market feed quality">—</span>
             </div>
 
             <!-- Timeframe selector -->
@@ -524,6 +525,11 @@
         </select>
       </div>
       <div class="config-sliders" id="intelWeightSliders"></div>
+
+      <div class="input-field-group" style="margin-top:16px;">
+        <label for="adminApiKeyInput">Admin Bearer / API Key (if server requires auth)</label>
+        <input type="password" id="adminApiKeyInput" class="styled-input" placeholder="Optional in dev; required in ENV=prod">
+      </div>
 
       <div style="margin-top:24px; display:flex; justify-content:flex-end; gap:12px;">
         <button class="btn-primary" id="saveConfigBtn" style="width:100%;">Save &amp; Apply Live Rules + Intel Config</button>

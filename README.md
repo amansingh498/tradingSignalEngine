@@ -79,13 +79,33 @@ Or run `python main.py` directly, then open:
 http://127.0.0.1:8000
 ```
 
-### Optional Environment Variables
+### Environment Variables
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `INTEL_DATABASE_URL` | `sqlite+aiosqlite:///intel/intel.db` | Async SQLAlchemy DB URL (supports Postgres via `postgresql+asyncpg://...`) |
-| `X_BEARER_TOKEN` | unset (disabled) | Enables official X API v2 polling for verified handles in `policy_map.yaml` |
+| `ENV` | `dev` | Runtime mode (`dev` or `prod`); `prod` disables synthetic fallback, enforces `ADMIN_API_KEY`, and enables JSON logs |
+| `ALLOW_SYNTHETIC_FALLBACK` | `true` (`dev`) / `false` (`prod`) | Gates offline synthetic candle fallback; when `false`, offline feeds return HTTP `503` (`STALE`) |
+| `ADMIN_API_KEY` | unset (`dev`) / required (`prod`) | Bearer / `X-API-Key` token protecting `POST /*/config`, `POST /api/intel/ingest`, and backtest triggers |
+| `CORS_ORIGINS` | `*` (`dev`) / explicit (`prod`) | Comma-separated CORS allowlist |
+| `INTEL_DATABASE_URL` | `sqlite+aiosqlite:///intel/intel.db` | Async SQLAlchemy DB URL (PostgreSQL in prod: `postgresql+asyncpg://...`) |
+| `REDIS_URL` | unset | Enables Redis Pub/Sub event bus for multi-worker API + dedicated worker fan-out |
+| `WORKER_MODE` | `all` | Process role (`all` for local single-process, `api` for horizontally scaled gateway) |
+| `X_BEARER_TOKEN` | unset (disabled) | Enables official X API v2 polling (`since_id` + `X_DAILY_READ_CAP` + `X_MONTHLY_SPEND_CAP_USD`) |
 | `GEMINI_API_KEY` / `OPENAI_API_KEY` | unset (disabled) | Enables optional temperature-0 schema-validated LLM parser in `classify_llm.py` |
+
+### Production Deployment (Docker Compose: Postgres + Redis + Workers)
+
+```bash
+# Run database migrations and start Postgres, Redis, API gateway (2 workers), streamer, and scheduler
+docker compose up --build -d
+```
+
+The production stack includes:
+* `migrate` (`alembic upgrade head` against PostgreSQL)
+* `api` (`uvicorn main:app --workers 2`, `WORKER_MODE=api` subscribing to Redis Pub/Sub)
+* `streamer` (`python workers.py streamer` publishing CCXT/NSE ticks to Redis)
+* `scheduler` (`python workers.py scheduler` running T1/T2 ingestion & isolated PDF parsing)
+* Probes & metrics: `GET /healthz`, `GET /readyz`, `GET /metrics` (Prometheus)
 
 ---
 

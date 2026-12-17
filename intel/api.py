@@ -10,7 +10,7 @@ import uuid
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
 
@@ -38,19 +38,23 @@ from intel.models import (
     FlowSnapshot,
     FundamentalsSnapshot,
     Horizon,
+    LiveDataUnavailableError,
     MacroZScore,
     RawDocument,
     Scorecard,
 )
+from intel.observability import metrics_registry
 from intel.pipeline.scheduler import IntelPipelineCoordinator
 from intel.scoring.explain import ScorecardEngine
+from intel.security import backtest_rate_limiter, mutating_rate_limiter, require_admin
 from intel.sessions import ensure_utc
+from intel.settings import get_settings
 
 
 class IntelConfigUpdateRequest(BaseModel):
     horizon_weights: Optional[Dict[str, Dict[str, float]]] = None
     thresholds: Optional[Dict[str, Any]] = None
-    persist: bool = True
+    persist: bool = False
 
 
 class IntelBacktestRequest(BaseModel):
@@ -103,6 +107,9 @@ class IntelRuntime:
     async def startup(self, start_scheduler: bool = True, initial_sync: bool = True) -> None:
         await self.db.create_tables()
         await self.db.seed_master_data(self.config)
+        restored_hash = await self.db.load_latest_config_snapshot(self.config)
+        if restored_hash:
+            self.scorecard_engine = ScorecardEngine(self.config, self.confluence_engine)
         if initial_sync:
             await self.coordinator.run_initial_sync()
         if start_scheduler:
@@ -227,8 +234,16 @@ class IntelRuntime:
             raise HTTPException(status_code=404, detail=f"Symbol '{sym}' not found in companies.csv")
 
         eval_ts = ensure_utc(as_of or datetime.now(timezone.utc))
-        candles_1h = await self.equity_feed.get_candles(sym, timeframe="1h", limit=120)
-        candles_1d = await self.equity_feed.get_candles(sym, timeframe="1d", limit=160)
+        try:
+            candles_1h = await self.equity_feed.get_candles(sym, timeframe="1h", limit=120)
+            candles_1d = await self.equity_feed.get_candles(sym, timeframe="1d", limit=160)
+        except LiveDataUnavailableError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail={"message": str(exc), "symbol": sym, "data_quality": "STALE"},
+            )
+
+        data_quality = self.equity_feed.get_symbol_quality(sym)
 
         events = await self._load_events(as_of=eval_ts)
         cal_events = await self._load_calendar_events()
@@ -251,6 +266,8 @@ class IntelRuntime:
             candles_1d=candles_1d,
             horizons=horizons,
         )
+        for card in cards.values():
+            card.data_quality = data_quality  # type: ignore[assignment]
         self.latest_scorecards[sym] = cards
 
         # Persist scorecards & contributions
@@ -306,8 +323,11 @@ router = APIRouter(prefix="/api/intel", tags=["Stock Intelligence Engine"])
 @router.get("/health")
 async def intel_health():
     rt = get_intel_runtime()
+    settings = get_settings()
     return {
         "status": "ok" if rt.initialized else "initializing",
+        "env": settings.env,
+        "allow_synthetic_fallback": settings.allow_synthetic_fallback,
         "config_hash": rt.config.config_hash,
         "companies_count": len(rt.config.companies),
         "holidays_count": len(rt.config.holidays),
@@ -664,7 +684,7 @@ async def get_intel_config():
     }
 
 
-@router.post("/config")
+@router.post("/config", dependencies=[Depends(require_admin), Depends(mutating_rate_limiter)])
 async def update_intel_config(req: IntelConfigUpdateRequest):
     rt = get_intel_runtime()
     try:
@@ -687,7 +707,7 @@ async def update_intel_config(req: IntelConfigUpdateRequest):
     }
 
 
-@router.post("/ingest")
+@router.post("/ingest", dependencies=[Depends(require_admin), Depends(mutating_rate_limiter)])
 async def ingest_manual_document(req: IntelIngestDocRequest):
     rt = get_intel_runtime()
     now = datetime.now(timezone.utc)
@@ -704,51 +724,68 @@ async def ingest_manual_document(req: IntelIngestDocRequest):
         metadata=req.metadata,
     )
     events = await rt.coordinator.ingest_documents([doc])
+    metrics_registry.intel_events_ingested_total += len(events)
     return {
         "ingested_events": [e.model_dump(mode="json") for e in events],
         "count": len(events),
     }
 
 
-@router.post("/backtest")
+@router.post("/backtest", dependencies=[Depends(require_admin), Depends(backtest_rate_limiter)])
 async def run_intel_backtest(req: IntelBacktestRequest):
+    import asyncio
+
     rt = get_intel_runtime()
     replay = ReplayEngine(rt.config, rt.scorecard_engine)
     all_events = await rt._load_events()
     cal_events = await rt._load_calendar_events()
-    bench_df = await rt.equity_feed.get_candles("^NSEI", timeframe="1d", limit=req.candles_count)
+    try:
+        bench_df = await rt.equity_feed.get_candles("^NSEI", timeframe="1d", limit=req.candles_count)
+    except LiveDataUnavailableError as exc:
+        raise HTTPException(status_code=503, detail={"message": str(exc), "data_quality": "STALE"})
 
-    all_obs = []
+    symbol_dfs = []
     for raw_sym in req.symbols:
         sym = normalize_nse_symbol(raw_sym)
         if sym not in rt.config.companies:
             continue
-        df = await rt.equity_feed.get_candles(sym, timeframe="1d", limit=req.candles_count)
+        try:
+            df = await rt.equity_feed.get_candles(sym, timeframe="1d", limit=req.candles_count)
+        except LiveDataUnavailableError as exc:
+            raise HTTPException(status_code=503, detail={"message": str(exc), "data_quality": "STALE"})
         fund = await rt._load_latest_fundamentals(sym)
-        obs = replay.replay_symbol(
-            symbol=sym,
-            daily_df=df,
-            events=all_events,
-            benchmark_df=bench_df,
-            fundamentals=fund,
-            calendar_events=cal_events,
-            horizons=req.horizons,
-            step=2,
-        )
-        all_obs.extend(obs)
+        symbol_dfs.append((sym, df, fund))
 
-    report = build_calibration_report(all_obs, rt.config)
-    tuning: Dict[str, Any] = {}
-    if req.run_walk_forward_tune:
-        for h in req.horizons:
-            tuning[h] = walk_forward_tune_horizon(
-                all_obs,
-                h,
-                rt.config,
-                apply_if_improved=req.apply_tuned_weights,
+    def _compute_replay_sync():
+        obs_acc = []
+        for sym, df, fund in symbol_dfs:
+            obs_acc.extend(
+                replay.replay_symbol(
+                    symbol=sym,
+                    daily_df=df,
+                    events=all_events,
+                    benchmark_df=bench_df,
+                    fundamentals=fund,
+                    calendar_events=cal_events,
+                    horizons=req.horizons,
+                    step=2,
+                )
             )
-        if req.apply_tuned_weights:
-            await rt.db.record_config_version(rt.config)
+        rep = build_calibration_report(obs_acc, rt.config)
+        t_map: Dict[str, Any] = {}
+        if req.run_walk_forward_tune:
+            for h in req.horizons:
+                t_map[h] = walk_forward_tune_horizon(
+                    obs_acc,
+                    h,
+                    rt.config,
+                    apply_if_improved=req.apply_tuned_weights,
+                )
+        return obs_acc, rep, t_map
+
+    all_obs, report, tuning = await asyncio.to_thread(_compute_replay_sync)
+    if req.run_walk_forward_tune and req.apply_tuned_weights:
+        await rt.db.record_config_version(rt.config)
 
     run_id = f"bt_{uuid.uuid4().hex[:12]}"
     async with rt.db.session_factory() as session:

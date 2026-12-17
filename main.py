@@ -8,9 +8,9 @@ import json
 from contextlib import asynccontextmanager
 from typing import Dict, List, Set, Any, Optional
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Query
+from fastapi import Depends, FastAPI, Request, WebSocket, WebSocketDisconnect, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -20,6 +20,13 @@ from engine.data_feed import DataFeedManager, WATCHLIST_DEFAULTS
 from engine.backtester import StrategyBacktester
 from intel.api import IntelRuntime, get_intel_runtime, router as intel_router, set_intel_runtime
 from intel.equity_feed import DEFAULT_NSE_WATCHLIST, NSE_SEED_PRICES, normalize_nse_symbol
+from intel.models import LiveDataUnavailableError
+from intel.observability import configure_logging, metrics_registry
+from intel.pubsub import RedisEventBus
+from intel.security import backtest_rate_limiter, mutating_rate_limiter, require_admin
+from intel.settings import get_settings
+
+configure_logging()
 
 
 class BacktestRequest(BaseModel):
@@ -67,28 +74,44 @@ class ConnectionManager:
             self.active_connections.discard(d)
 
 
+async def broadcast_event(message: dict) -> None:
+    metrics_registry.ws_broadcasts_total += 1
+    await ws_manager.broadcast(message)
+    if redis_bus.enabled:
+        try:
+            await redis_bus.publish(message)
+        except Exception:
+            pass
+
+
 # Core state
 data_feed = DataFeedManager(exchange_id="binance")
 confluence_config = ConfluenceConfig()
 confluence_engine = ConfluenceEngine(confluence_config)
 backtester = StrategyBacktester(confluence_engine)
 ws_manager = ConnectionManager()
+redis_bus = RedisEventBus()
 latest_signals: Dict[str, Dict[str, Any]] = {}
 background_task: Optional[asyncio.Task] = None
 
 
 async def _evaluate_and_broadcast_tick(symbol: str, timeframe: str, limit: int, market: str, advance_tick: bool = False):
-    df = await data_feed.get_candles(symbol, timeframe=timeframe, limit=limit, advance_tick=advance_tick)
+    try:
+        df = await data_feed.get_candles(symbol, timeframe=timeframe, limit=limit, advance_tick=advance_tick)
+    except LiveDataUnavailableError:
+        return
     df_with_ind = compute_all_indicators(df)
     sig = confluence_engine.evaluate(df_with_ind, symbol=symbol, timeframe=timeframe)
     if not sig:
         return
     sig_dict = sig.model_dump()
+    sig_dict["data_quality"] = data_feed.get_symbol_quality(symbol)
     latest_signals[symbol] = sig_dict
     last_candle = df_with_ind.iloc[-1].to_dict()
     broadcast_payload = {
         "type": "TICK",
         "market": market,
+        "data_quality": data_feed.get_symbol_quality(symbol),
         "symbol": symbol,
         "timeframe": timeframe,
         "price": sig_dict["price"],
@@ -104,7 +127,7 @@ async def _evaluate_and_broadcast_tick(symbol: str, timeframe: str, limit: int, 
         },
         "signal": sig_dict,
     }
-    await ws_manager.broadcast(broadcast_payload)
+    await broadcast_event(broadcast_payload)
 
 
 async def market_streaming_loop():
@@ -132,7 +155,7 @@ async def market_streaming_loop():
                         cards = await rt.compute_and_store_scorecards(sym)
                         new_1d = cards.get("1D")
                         if new_1d and (prev_1d is None or abs(new_1d.score - prev_1d.score) >= 5 or new_1d.verdict != prev_1d.verdict):
-                            await ws_manager.broadcast({
+                            await broadcast_event({
                                 "type": "intel_score_update",
                                 "symbol": sym,
                                 "delta_1d": (new_1d.score - prev_1d.score) if prev_1d else 0,
@@ -151,49 +174,136 @@ async def market_streaming_loop():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Share the EquityFeedManager instance between DataFeedManager and IntelRuntime
+    settings = get_settings()
     shared_equity_feed = data_feed._get_equity_feed()
+
+    run_local_scheduler = settings.worker_mode in ("all", "scheduler")
+    run_local_streamer = settings.worker_mode in ("all", "streamer")
 
     # Initialize Stock Intelligence Engine (intel/)
     intel_rt = IntelRuntime(
         confluence_engine=confluence_engine,
         equity_feed=shared_equity_feed,
-        ws_broadcast=ws_manager.broadcast,
+        ws_broadcast=broadcast_event,
         allow_live_network=True,
     )
     set_intel_runtime(intel_rt)
-    await intel_rt.startup(start_scheduler=True, initial_sync=True)
+    await intel_rt.startup(start_scheduler=run_local_scheduler, initial_sync=run_local_scheduler)
 
-    # Preload initial NSE equity candles & initial scorecards
-    for sym in DEFAULT_NSE_WATCHLIST:
-        df = await data_feed.get_candles(sym, timeframe="1d", limit=160)
-        df_ind = compute_all_indicators(df)
-        sig = confluence_engine.evaluate(df_ind, symbol=sym, timeframe="1d")
-        if sig:
-            latest_signals[sym] = sig.model_dump()
-        await intel_rt.compute_and_store_scorecards(sym)
+    if settings.worker_mode == "api" and redis_bus.enabled:
+        await redis_bus.start_subscriber(ws_manager.broadcast)
 
-    # Preload initial crypto candles
-    for sym in WATCHLIST_DEFAULTS.keys():
-        await data_feed.get_candles(sym, timeframe="15m", limit=120)
+    task = None
+    if run_local_streamer:
+        for sym in DEFAULT_NSE_WATCHLIST:
+            try:
+                df = await data_feed.get_candles(sym, timeframe="1d", limit=160)
+                df_ind = compute_all_indicators(df)
+                sig = confluence_engine.evaluate(df_ind, symbol=sym, timeframe="1d")
+                if sig:
+                    sig_dict = sig.model_dump()
+                    sig_dict["data_quality"] = data_feed.get_symbol_quality(sym)
+                    latest_signals[sym] = sig_dict
+                await intel_rt.compute_and_store_scorecards(sym)
+            except Exception:
+                pass
 
-    task = asyncio.create_task(market_streaming_loop())
+        for sym in WATCHLIST_DEFAULTS.keys():
+            try:
+                await data_feed.get_candles(sym, timeframe="15m", limit=120)
+            except Exception:
+                pass
+
+        task = asyncio.create_task(market_streaming_loop())
+
     yield
-    task.cancel()
+    if task is not None:
+        task.cancel()
+    await redis_bus.close()
     await intel_rt.shutdown()
     await data_feed.close()
 
 
+_settings = get_settings()
 app = FastAPI(title="Aslan Trading Signal Engine", version="1.0.0", lifespan=lifespan)
 app.include_router(intel_router)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_settings.cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def count_http_requests(request: Request, call_next):
+    metrics_registry.http_requests_total += 1
+    return await call_next(request)
+
+
+@app.exception_handler(LiveDataUnavailableError)
+async def live_data_unavailable_handler(request: Request, exc: LiveDataUnavailableError):
+    return JSONResponse(
+        status_code=503,
+        content={"detail": str(exc), "data_quality": "STALE"},
+    )
+
+
+@app.get("/healthz")
+async def healthz():
+    settings = get_settings()
+    return {
+        "status": "alive",
+        "env": settings.env,
+        "worker_mode": settings.worker_mode,
+    }
+
+
+@app.get("/readyz")
+async def readyz():
+    db_ok = False
+    redis_ok = True
+    intel_ok = False
+    try:
+        rt = get_intel_runtime()
+        intel_ok = rt.initialized
+        db_ok = await rt.db.ping()
+    except Exception:
+        db_ok = False
+    if redis_bus.enabled:
+        try:
+            redis_ok = await redis_bus.ping()
+        except Exception:
+            redis_ok = False
+
+    ready = db_ok and redis_ok and intel_ok
+    payload = {
+        "status": "ready" if ready else "not_ready",
+        "db": db_ok,
+        "redis": redis_ok if redis_bus.enabled else "disabled",
+        "intel": intel_ok,
+    }
+    return JSONResponse(status_code=200 if ready else 503, content=payload)
+
+
+@app.get("/metrics", response_class=PlainTextResponse)
+async def prometheus_metrics():
+    sources_health = []
+    symbol_quality: Dict[str, str] = {}
+    try:
+        rt = get_intel_runtime()
+        sources_health = rt.coordinator.get_sources_health()
+        symbol_quality.update(rt.equity_feed.symbol_quality)
+    except Exception:
+        pass
+    symbol_quality.update(data_feed.symbol_quality)
+    return metrics_registry.render_prometheus(
+        ws_clients=len(ws_manager.active_connections),
+        sources_health=sources_health,
+        symbol_quality=symbol_quality,
+    )
 
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
@@ -252,6 +362,7 @@ async def get_markets(market: str = Query("nse")):
                 "sector": comp.sector if comp else "",
                 "market": "NSE",
                 "currency": "INR",
+                "data_quality": data_feed.get_symbol_quality(sym),
                 "price": round(curr_price, 2),
                 "change_24h": pct_change,
                 "verdict": intel_1d.base_verdict if intel_1d else verdict,
@@ -276,6 +387,7 @@ async def get_markets(market: str = Query("nse")):
                 "sector": "Crypto",
                 "market": "CRYPTO",
                 "currency": "USD",
+                "data_quality": data_feed.get_symbol_quality(sym),
                 "price": curr_price,
                 "change_24h": pct_change,
                 "verdict": verdict,
@@ -329,6 +441,7 @@ async def get_candles(symbol: str = Query("RELIANCE"), timeframe: str = Query("1
     return {
         "symbol": symbol,
         "market": "NSE" if data_feed.is_equity_symbol(symbol) else "CRYPTO",
+        "data_quality": data_feed.get_symbol_quality(symbol),
         "timeframe": timeframe,
         "candles": candles_formatted,
         "signal": sig.model_dump() if sig else None,
@@ -341,17 +454,19 @@ async def get_latest_signals():
     return {"signals": latest_signals}
 
 
-@app.post("/api/backtest")
+@app.post("/api/backtest", dependencies=[Depends(require_admin), Depends(backtest_rate_limiter)])
 async def run_backtest(req: BacktestRequest):
     df = await data_feed.get_candles(symbol=req.symbol, timeframe=req.timeframe, limit=req.candles_count)
     df_ind = compute_all_indicators(df)
-    results = backtester.run(
+    results = await asyncio.to_thread(
+        backtester.run,
         df_ind,
         symbol=req.symbol,
         timeframe=req.timeframe,
         initial_capital=req.initial_capital,
-        risk_per_trade_pct=req.risk_per_trade_pct
+        risk_per_trade_pct=req.risk_per_trade_pct,
     )
+    results["data_quality"] = data_feed.get_symbol_quality(req.symbol)
     return results
 
 
@@ -360,7 +475,7 @@ async def get_config():
     return confluence_config.model_dump()
 
 
-@app.post("/api/strategy/config")
+@app.post("/api/strategy/config", dependencies=[Depends(require_admin), Depends(mutating_rate_limiter)])
 async def update_config(req: ConfigUpdateRequest):
     global confluence_engine, backtester
     req_dict = req.model_dump(exclude_unset=True)

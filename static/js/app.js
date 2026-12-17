@@ -59,6 +59,28 @@ function chipClassForVerdict(verdict) {
   return "neutral";
 }
 
+function adminHeaders(extra = {}) {
+  const headers = { "Content-Type": "application/json", ...extra };
+  const key = (sessionStorage.getItem("aslan_admin_key") || "").trim();
+  if (key) {
+    headers["Authorization"] = `Bearer ${key}`;
+  }
+  return headers;
+}
+
+function updateDataQualityBadge(quality) {
+  const el = document.getElementById("dataQualityBadge");
+  if (!el) return;
+  const q = (quality || "LIVE").toUpperCase();
+  el.textContent = q;
+  el.className = `dq-badge ${q}`;
+  el.title = q === "SIMULATED"
+    ? "Synthetic fallback active (dev/offline)"
+    : q === "STALE"
+      ? "Live feed unavailable (ALLOW_SYNTHETIC_FALLBACK=false)"
+      : "Live market data feed";
+}
+
 // DOM Elements
 const symbolTitleEl = document.getElementById("activeSymbolTitle");
 const symbolPriceEl = document.getElementById("activeSymbolPrice");
@@ -186,8 +208,16 @@ function initMainChart() {
 async function loadCandles(symbol, timeframe) {
   try {
     const res = await fetch(`/api/candles?symbol=${encodeURIComponent(symbol)}&timeframe=${timeframe}&limit=160`);
+    if (res.status === 503) {
+      updateDataQualityBadge("STALE");
+      verdictBadgeEl.textContent = "FEED STALE";
+      verdictBadgeEl.className = "verdict-badge NEUTRAL";
+      return;
+    }
     const data = await res.json();
     if (!data || !data.candles || data.candles.length === 0) return;
+
+    updateDataQualityBadge(data.data_quality || "LIVE");
 
     const candles = data.candles;
     candleSeries.setData(candles);
@@ -553,6 +583,7 @@ function connectWebSocket() {
         }
         // Only live-update candlestick chart when BOTH symbol and timeframe match
         if (msg.symbol === activeSymbol && msg.timeframe === activeTimeframe && candleSeries) {
+          updateDataQualityBadge(msg.data_quality || "LIVE");
           candleSeries.update(msg.candle);
           if (volumeSeries) {
             volumeSeries.update({
@@ -1050,9 +1081,9 @@ if (ingestSubmitBtn) {
     if (!title) return;
     ingestSubmitBtn.disabled = true;
     try {
-      await fetch("/api/intel/ingest", {
+      const res = await fetch("/api/intel/ingest", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: adminHeaders(),
         body: JSON.stringify({
           source_id: src,
           title: `${activeIntelSymbol}: ${title}`,
@@ -1060,6 +1091,10 @@ if (ingestSubmitBtn) {
           symbol_hint: src === "pib" ? null : activeIntelSymbol,
         }),
       });
+      if (res.status === 401 || res.status === 403 || res.status === 503) {
+        alert("Admin Bearer key required or invalid. Set it in Strategy Rules -> Admin Bearer / API Key.");
+        return;
+      }
       titleInput.value = "";
       await loadStockIntel(activeIntelSymbol);
       await loadMarkets();
@@ -1137,6 +1172,8 @@ if (openConfigBtn) {
       document.getElementById("valAtrSl").textContent = cfg.atr_sl_multiplier;
 
       renderIntelWeightSliders(intelWeightHorizonSelect.value);
+      const adminInput = document.getElementById("adminApiKeyInput");
+      if (adminInput) adminInput.value = sessionStorage.getItem("aslan_admin_key") || "";
     } catch (e) {}
     configModal.classList.add("active");
   });
@@ -1148,6 +1185,10 @@ if (closeConfigBtn) {
 
 if (saveConfigBtn) {
   saveConfigBtn.addEventListener("click", async () => {
+    const adminInput = document.getElementById("adminApiKeyInput");
+    if (adminInput) {
+      sessionStorage.setItem("aslan_admin_key", adminInput.value.trim());
+    }
     const payload = {
       weight_ema_cross: parseFloat(document.getElementById("sliderEma").value),
       weight_supertrend: parseFloat(document.getElementById("sliderSupertrend").value),
@@ -1156,11 +1197,15 @@ if (saveConfigBtn) {
       weight_bollinger: parseFloat(document.getElementById("sliderBollinger").value),
       atr_sl_multiplier: parseFloat(document.getElementById("sliderAtrSl").value),
     };
-    await fetch("/api/strategy/config", {
+    const r1 = await fetch("/api/strategy/config", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: adminHeaders(),
       body: JSON.stringify(payload),
     });
+    if (r1.status === 401 || r1.status === 403 || r1.status === 503) {
+      alert("Admin Bearer key required or invalid.");
+      return;
+    }
 
     const selectedH = intelWeightHorizonSelect ? intelWeightHorizonSelect.value : "1D";
     const hWeights = {};
@@ -1170,10 +1215,10 @@ if (saveConfigBtn) {
     if (Object.keys(hWeights).length > 0) {
       await fetch("/api/intel/config", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: adminHeaders(),
         body: JSON.stringify({
           horizon_weights: { [selectedH]: hWeights },
-          persist: true,
+          persist: false,
         }),
       });
     }
@@ -1237,7 +1282,7 @@ async function runBacktest() {
   try {
     const res = await fetch("/api/backtest", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: adminHeaders(),
       body: JSON.stringify({
         symbol: sym,
         timeframe: tf,
@@ -1246,6 +1291,11 @@ async function runBacktest() {
         risk_per_trade_pct: risk,
       }),
     });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      alert(errData.detail || `Backtest failed (HTTP ${res.status})`);
+      return;
+    }
     const data = await res.json();
 
     document.getElementById("kpiNetProfit").textContent = `${data.net_profit >= 0 ? "+" : ""}${pfx}${data.net_profit.toLocaleString()} (${data.net_profit_pct}%)`;
@@ -1303,7 +1353,7 @@ async function runIntelCalibration() {
   try {
     const res = await fetch("/api/intel/backtest", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: adminHeaders(),
       body: JSON.stringify({
         symbols: ["RELIANCE", "TCS", "HDFCBANK", "ONGC", "BPCL"],
         candles_count: 140,
@@ -1312,6 +1362,11 @@ async function runIntelCalibration() {
         apply_tuned_weights: false,
       }),
     });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      alert(errData.detail || `Intel calibration failed (HTTP ${res.status})`);
+      return;
+    }
     const data = await res.json();
     const rep = data.report || {};
     card.style.display = "block";
