@@ -44,3 +44,8 @@ env/
 # OS files
 .DS_Store
 Thumbs.db
+
+# Intel Engine local SQLite runtime & test cache
+intel/*.db
+intel/*.sqlite*
+.pytest_cache/
