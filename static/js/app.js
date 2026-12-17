@@ -17,8 +17,9 @@ let bbLowerSeries = null;
 let backtestChart = null;
 let equityLineSeries = null;
 
-let activeSymbol = "BTC/USDT";
-let activeTimeframe = "15m";
+let activeMarketFilter = "nse";
+let activeSymbol = "RELIANCE";
+let activeTimeframe = "1d";
 let lastPrice = 0;
 let lastTechnicalVerdict = null;
 let ws = null;
@@ -209,10 +210,56 @@ async function loadCandles(symbol, timeframe) {
       updateSignalUI(data.signal);
     }
 
+    renderTerminalIntelCard(symbol, data.intel_scorecards || null);
+
     lastPrice = candles[candles.length - 1].close;
     updateActiveSymbolHeader(symbol, lastPrice);
   } catch (err) {
     console.error("Error loading candles:", err);
+  }
+}
+
+function renderTerminalIntelCard(symbol, scorecards) {
+  const card = document.getElementById("terminalIntelCard");
+  if (!card) return;
+  if (!scorecards || (symbol && symbol.includes("/"))) {
+    card.style.display = "none";
+    return;
+  }
+  card.style.display = "block";
+
+  const horizonsEl = document.getElementById("terminalIntelHorizons");
+  const groupsEl = document.getElementById("terminalIntelGroups");
+  const summaryEl = document.getElementById("terminalIntelSummary");
+
+  horizonsEl.innerHTML = ["1D", "1W", "2W"].map(h => {
+    const sc = scorecards[h];
+    if (!sc) return "";
+    const color = sc.score > 0 ? "var(--bull-green)" : sc.score < 0 ? "var(--bear-red)" : "var(--text-muted)";
+    return `
+      <div class="ti-hbox">
+        <div style="font-size:0.68rem; color:var(--text-dim); font-family:var(--font-mono);">${h}</div>
+        <div style="font-size:1.15rem; font-weight:800; color:${color}; font-family:var(--font-mono);">${sc.score >= 0 ? "+" : ""}${sc.score}</div>
+        <div style="font-size:0.65rem; font-weight:700; color:${color};">${escapeHtml(sc.base_verdict.replace("_", " "))}</div>
+        <div style="font-size:0.64rem; color:var(--text-dim);">Conf ${sc.confidence}%</div>
+      </div>
+    `;
+  }).join("");
+
+  const c1d = scorecards["1D"] || scorecards["1W"];
+  if (c1d && c1d.group_scores) {
+    groupsEl.innerHTML = Object.entries(c1d.group_scores)
+      .filter(([, val]) => val !== null && val !== undefined)
+      .map(([g, val]) => {
+        const cls = val > 0 ? "var(--bull-green)" : val < 0 ? "var(--bear-red)" : "var(--text-muted)";
+        return `<span class="badge-mini" style="color:${cls}">${escapeHtml(g)}: ${val >= 0 ? "+" : ""}${Number(val).toFixed(0)}</span>`;
+      })
+      .join("");
+    const topContribs = (c1d.contributions || []).slice(0, 2).map(c => escapeHtml(c.title || c.type)).join(" · ");
+    summaryEl.innerHTML = `1D Band: <span style="font-family:var(--font-mono);">[${c1d.band_low_pct}%, +${c1d.band_high_pct}%]</span>${topContribs ? ` · ${topContribs}` : ""}`;
+  } else {
+    groupsEl.innerHTML = "";
+    summaryEl.textContent = "";
   }
 }
 
@@ -381,38 +428,44 @@ function playAudioBeep(freq = 600) {
   } catch (e) {}
 }
 
-// Watchlist Rendering (Crypto + NSE Equities with 3 Horizon Chips)
-function renderCombinedWatchlist(cryptoMarkets, nseWatchlist) {
+// Watchlist Rendering (NSE Equities primary + optional Crypto)
+function renderCombinedWatchlist(markets) {
   watchlistBarEl.innerHTML = "";
 
-  (cryptoMarkets || []).forEach(m => {
-    const card = document.createElement("div");
-    card.className = `ticker-card ${m.symbol === activeSymbol ? "active" : ""}`;
-    card.id = `ticker-${m.symbol.replace("/", "_")}`;
-    const tagClass = `tag-${m.verdict.toLowerCase().replace("_", "-")}`;
+  (markets || []).forEach(item => {
+    if (item.market === "CRYPTO") {
+      const card = document.createElement("div");
+      card.className = `ticker-card ${item.symbol === activeSymbol ? "active" : ""}`;
+      card.id = `ticker-${item.symbol.replace("/", "_")}`;
+      const tagClass = `tag-${(item.verdict || "NEUTRAL").toLowerCase().replace("_", "-")}`;
 
-    card.innerHTML = `
-      <div>
-        <div class="ticker-symbol">${escapeHtml(m.symbol)}</div>
-        <div class="ticker-price" id="price-${m.symbol.replace("/", "_")}">$${m.price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 })}</div>
-      </div>
-      <div style="display:flex; flex-direction:column; align-items:flex-end; gap:3px;">
-        <span class="ticker-change" style="color: ${m.change_24h >= 0 ? 'var(--bull-green)' : 'var(--bear-red)'}; font-family:var(--font-mono)">${m.change_24h >= 0 ? "+" : ""}${m.change_24h}%</span>
-        <span class="ticker-tag ${tagClass}">${escapeHtml(m.verdict.replace("_", " "))}</span>
-      </div>
-    `;
+      card.innerHTML = `
+        <div>
+          <div class="ticker-symbol">${escapeHtml(item.symbol)}</div>
+          <div class="ticker-price" id="price-${item.symbol.replace("/", "_")}">$${item.price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 })}</div>
+        </div>
+        <div style="display:flex; flex-direction:column; align-items:flex-end; gap:3px;">
+          <span class="ticker-change" style="color: ${item.change_24h >= 0 ? 'var(--bull-green)' : 'var(--bear-red)'}; font-family:var(--font-mono)">${item.change_24h >= 0 ? "+" : ""}${item.change_24h}%</span>
+          <span class="ticker-tag ${tagClass}">${escapeHtml((item.verdict || "NEUTRAL").replace("_", " "))}</span>
+        </div>
+      `;
 
-    card.addEventListener("click", () => {
-      document.querySelectorAll(".ticker-card").forEach(c => c.classList.remove("active"));
-      card.classList.add("active");
-      activeSymbol = m.symbol;
-      lastTechnicalVerdict = null;
-      loadCandles(activeSymbol, activeTimeframe);
-    });
-    watchlistBarEl.appendChild(card);
-  });
+      card.addEventListener("click", () => {
+        document.querySelectorAll(".ticker-card").forEach(c => c.classList.remove("active"));
+        card.classList.add("active");
+        activeSymbol = item.symbol;
+        lastTechnicalVerdict = null;
+        if (activeTimeframe === "1d" || activeTimeframe === "4h") {
+          activeTimeframe = "15m";
+          document.querySelectorAll(".tf-btn[data-tf]").forEach(b => b.classList.toggle("active", b.dataset.tf === "15m"));
+        }
+        loadCandles(activeSymbol, activeTimeframe);
+      });
+      watchlistBarEl.appendChild(card);
+      return;
+    }
 
-  (nseWatchlist || []).forEach(item => {
+    // NSE Equity card with 1D / 1W / 2W Intel chips
     const card = document.createElement("div");
     card.className = `ticker-card ${item.symbol === activeSymbol ? "active" : ""}`;
     card.id = `ticker-nse-${item.symbol}`;
@@ -431,7 +484,7 @@ function renderCombinedWatchlist(cryptoMarkets, nseWatchlist) {
         <div class="ticker-price" id="price-nse-${item.symbol}">₹${item.price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
       </div>
       <div style="display:flex; flex-direction:column; align-items:flex-end; gap:3px;">
-        <span class="ticker-change" style="color: ${item.change_1d_pct >= 0 ? 'var(--bull-green)' : 'var(--bear-red)'}; font-family:var(--font-mono)">${item.change_1d_pct >= 0 ? "+" : ""}${item.change_1d_pct}%</span>
+        <span class="ticker-change" style="color: ${item.change_24h >= 0 ? 'var(--bull-green)' : 'var(--bear-red)'}; font-family:var(--font-mono)">${item.change_24h >= 0 ? "+" : ""}${item.change_24h}%</span>
         <div class="horizon-chips-row">${chipHtml}</div>
       </div>
     `;
@@ -445,7 +498,6 @@ function renderCombinedWatchlist(cryptoMarkets, nseWatchlist) {
       const sel = document.getElementById("intelSymbolSelect");
       if (sel) sel.value = item.symbol;
 
-      // Load equity candles into terminal chart (use 1d for NSE default view)
       if (activeTimeframe === "1m" || activeTimeframe === "5m") {
         activeTimeframe = "1d";
         document.querySelectorAll(".tf-btn[data-tf]").forEach(b => b.classList.toggle("active", b.dataset.tf === "1d"));
@@ -461,13 +513,9 @@ function renderCombinedWatchlist(cryptoMarkets, nseWatchlist) {
 
 async function loadMarkets() {
   try {
-    const [cryptoRes, intelRes] = await Promise.all([
-      fetch("/api/markets"),
-      fetch("/api/intel/watchlist"),
-    ]);
-    const cryptoData = await cryptoRes.json();
-    const intelData = await intelRes.json();
-    renderCombinedWatchlist(cryptoData.markets || [], intelData.watchlist || []);
+    const res = await fetch(`/api/markets?market=${encodeURIComponent(activeMarketFilter)}`);
+    const data = await res.json();
+    renderCombinedWatchlist(data.markets || []);
   } catch (e) {
     console.error("Failed loading markets:", e);
   }
@@ -492,10 +540,16 @@ function connectWebSocket() {
         if (msg.signals && msg.signals[activeSymbol]) {
           updateSignalUI(msg.signals[activeSymbol]);
         }
+        if (msg.intel_scorecards && msg.intel_scorecards[activeSymbol]) {
+          renderTerminalIntelCard(activeSymbol, msg.intel_scorecards[activeSymbol]);
+        }
       } else if (msg.type === "TICK") {
-        const tickerPriceEl = document.getElementById(`price-${msg.symbol.replace("/", "_")}`);
+        const pfx = currencyPrefix(msg.symbol);
+        const tickerPriceEl = msg.symbol.includes("/")
+          ? document.getElementById(`price-${msg.symbol.replace("/", "_")}`)
+          : document.getElementById(`price-nse-${msg.symbol}`);
         if (tickerPriceEl) {
-          tickerPriceEl.textContent = `$${msg.price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`;
+          tickerPriceEl.textContent = `${pfx}${msg.price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: msg.symbol.includes("/") ? 4 : 2 })}`;
         }
         // Only live-update candlestick chart when BOTH symbol and timeframe match
         if (msg.symbol === activeSymbol && msg.timeframe === activeTimeframe && candleSeries) {
@@ -528,6 +582,9 @@ function connectWebSocket() {
         });
         if (audioEnabled && cards["1D"] && Math.abs(msg.delta_1d || 0) >= 20 && cards["1D"].confidence >= 60) {
           playAudioBeep(cards["1D"].score >= 0 ? 880 : 392);
+        }
+        if (sym === activeSymbol) {
+          renderTerminalIntelCard(sym, cards);
         }
         if (sym === activeIntelSymbol && document.getElementById("stockIntelTab").classList.contains("active")) {
           loadStockIntel(sym);
@@ -886,6 +943,41 @@ async function loadGlobalFeed() {
 // =========================================================
 // Event Listeners & Modal / Tabs / Backtesting
 // =========================================================
+const openFullIntelBtn = document.getElementById("openFullIntelBtn");
+if (openFullIntelBtn) {
+  openFullIntelBtn.addEventListener("click", () => {
+    if (!activeSymbol.includes("/")) {
+      activeIntelSymbol = activeSymbol;
+      const sel = document.getElementById("intelSymbolSelect");
+      if (sel) sel.value = activeIntelSymbol;
+    }
+    const intelTabBtn = document.querySelector('.nav-tab-btn[data-tab="stockIntelTab"]');
+    if (intelTabBtn) intelTabBtn.click();
+  });
+}
+
+document.querySelectorAll(".mkt-btn").forEach(btn => {
+  btn.addEventListener("click", async () => {
+    document.querySelectorAll(".mkt-btn").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    activeMarketFilter = btn.dataset.market;
+    await loadMarkets();
+
+    if (activeMarketFilter === "crypto" && !activeSymbol.includes("/")) {
+      activeSymbol = "BTC/USDT";
+      activeTimeframe = "15m";
+      document.querySelectorAll(".tf-btn[data-tf]").forEach(b => b.classList.toggle("active", b.dataset.tf === "15m"));
+      loadCandles(activeSymbol, activeTimeframe);
+    } else if (activeMarketFilter === "nse" && activeSymbol.includes("/")) {
+      activeSymbol = "RELIANCE";
+      activeIntelSymbol = "RELIANCE";
+      activeTimeframe = "1d";
+      document.querySelectorAll(".tf-btn[data-tf]").forEach(b => b.classList.toggle("active", b.dataset.tf === "1d"));
+      loadCandles(activeSymbol, activeTimeframe);
+    }
+  });
+});
+
 document.querySelectorAll(".tf-btn[data-tf]").forEach(btn => {
   btn.addEventListener("click", () => {
     document.querySelectorAll(".tf-btn[data-tf]").forEach(b => b.classList.remove("active"));

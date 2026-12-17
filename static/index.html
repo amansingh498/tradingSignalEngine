@@ -37,9 +37,16 @@
     </div>
   </header>
 
-  <!-- Watchlist Ticker Bar (Crypto + NSE Horizon Chips) -->
-  <div class="watchlist-bar" id="watchlistBar">
-    <!-- Populated dynamically via JS -->
+  <!-- Watchlist Ticker Bar with Market Selector (NSE Equities Primary) -->
+  <div class="watchlist-wrapper">
+    <div class="market-switch" id="marketSwitch">
+      <button class="mkt-btn active" data-market="nse">🇮🇳 NSE</button>
+      <button class="mkt-btn" data-market="crypto">₿ Crypto</button>
+      <button class="mkt-btn" data-market="all">All</button>
+    </div>
+    <div class="watchlist-bar" id="watchlistBar">
+      <!-- Populated dynamically via JS -->
+    </div>
   </div>
 
   <!-- Main View Area -->
@@ -53,18 +60,18 @@
         <div class="glass-panel chart-card">
           <div class="chart-toolbar">
             <div class="chart-symbol-info">
-              <span class="active-symbol-title" id="activeSymbolTitle">BTC/USDT</span>
-              <span class="active-symbol-price" id="activeSymbolPrice" data-price="0">$0.00</span>
+              <span class="active-symbol-title" id="activeSymbolTitle">RELIANCE</span>
+              <span class="active-symbol-price" id="activeSymbolPrice" data-price="0">₹0.00</span>
             </div>
 
             <!-- Timeframe selector -->
             <div class="timeframe-group">
               <button class="tf-btn" data-tf="1m">1m</button>
               <button class="tf-btn" data-tf="5m">5m</button>
-              <button class="tf-btn active" data-tf="15m">15m</button>
+              <button class="tf-btn" data-tf="15m">15m</button>
               <button class="tf-btn" data-tf="1h">1h</button>
               <button class="tf-btn" data-tf="4h">4h</button>
-              <button class="tf-btn" data-tf="1d">1D</button>
+              <button class="tf-btn active" data-tf="1d">1D</button>
             </div>
 
             <!-- Indicator Toggles -->
@@ -88,10 +95,21 @@
           <div class="tv-chart-viewport" id="tvChartViewport"></div>
         </div>
 
-        <!-- Right: Confluence Signal Sidebar -->
+        <!-- Right: NSE Intel + Confluence Signal Sidebar -->
         <div class="signal-sidebar">
-          
-          <!-- Verdict Card -->
+
+          <!-- Live NSE Stock Intel Composite Card (shown for NSE symbols) -->
+          <div class="glass-panel verdict-card" id="terminalIntelCard">
+            <div class="verdict-header">
+              <h3>NSE Stock Intel Signal</h3>
+              <button class="btn-icon" id="openFullIntelBtn" style="padding:3px 8px; font-size:0.7rem;">Full Intel →</button>
+            </div>
+            <div class="terminal-intel-horizons" id="terminalIntelHorizons"></div>
+            <div class="terminal-intel-groups" id="terminalIntelGroups"></div>
+            <div id="terminalIntelSummary" style="font-size:0.74rem; color:var(--text-muted); margin-top:8px;"></div>
+          </div>
+
+          <!-- Technical Verdict Card -->
           <div class="glass-panel verdict-card">
             <div class="verdict-header">
               <h3>Confluence Verdict</h3>
@@ -132,19 +150,19 @@
             <div class="risk-grid">
               <div class="risk-box entry">
                 <div class="risk-box-title">Entry Price</div>
-                <div class="risk-box-val" id="entryPriceVal">$0.00</div>
+                <div class="risk-box-val" id="entryPriceVal">₹0.00</div>
               </div>
               <div class="risk-box sl">
                 <div class="risk-box-title">Stop Loss</div>
-                <div class="risk-box-val" id="stopLossVal">$0.00</div>
+                <div class="risk-box-val" id="stopLossVal">₹0.00</div>
               </div>
               <div class="risk-box tp">
                 <div class="risk-box-title">Take Profit 1 (1.5R)</div>
-                <div class="risk-box-val" id="tp1Val">$0.00</div>
+                <div class="risk-box-val" id="tp1Val">₹0.00</div>
               </div>
               <div class="risk-box tp">
                 <div class="risk-box-title">Take Profit 2 (2.5R)</div>
-                <div class="risk-box-val" id="tp2Val">$0.00</div>
+                <div class="risk-box-val" id="tp2Val">₹0.00</div>
               </div>
             </div>
           </div>
@@ -318,16 +336,24 @@
       <!-- Backtest Configuration Bar -->
       <div class="glass-panel backtest-controls-card">
         <div class="input-field-group">
-          <label for="btSymbol">Pair</label>
+          <label for="btSymbol">Symbol</label>
           <select id="btSymbol" class="styled-select">
-            <option value="BTC/USDT">BTC/USDT</option>
-            <option value="ETH/USDT">ETH/USDT</option>
-            <option value="SOL/USDT">SOL/USDT</option>
-            <option value="BNB/USDT">BNB/USDT</option>
-            <option value="RELIANCE">RELIANCE (NSE)</option>
+            <option value="RELIANCE" selected>RELIANCE (NSE)</option>
             <option value="TCS">TCS (NSE)</option>
             <option value="HDFCBANK">HDFCBANK (NSE)</option>
+            <option value="ICICIBANK">ICICIBANK (NSE)</option>
+            <option value="INFY">INFY (NSE)</option>
+            <option value="SBIN">SBIN (NSE)</option>
+            <option value="LT">LT (NSE)</option>
+            <option value="SUNPHARMA">SUNPHARMA (NSE)</option>
             <option value="ONGC">ONGC (NSE)</option>
+            <option value="BPCL">BPCL (NSE)</option>
+            <option value="INDIGO">INDIGO (NSE)</option>
+            <option value="TATAMOTORS">TATAMOTORS (NSE)</option>
+            <option value="BTC/USDT">BTC/USDT (Crypto)</option>
+            <option value="ETH/USDT">ETH/USDT (Crypto)</option>
+            <option value="SOL/USDT">SOL/USDT (Crypto)</option>
+            <option value="BNB/USDT">BNB/USDT (Crypto)</option>
           </select>
         </div>
 
@@ -335,16 +361,16 @@
           <label for="btTimeframe">Timeframe</label>
           <select id="btTimeframe" class="styled-select">
             <option value="5m">5m</option>
-            <option value="15m" selected>15m</option>
+            <option value="15m">15m</option>
             <option value="1h">1h</option>
             <option value="4h">4h</option>
-            <option value="1d">1D</option>
+            <option value="1d" selected>1D</option>
           </select>
         </div>
 
         <div class="input-field-group">
-          <label for="btCapital">Initial Capital ($ / ₹)</label>
-          <input type="number" id="btCapital" class="styled-input" value="10000" step="500">
+          <label for="btCapital">Initial Capital (₹ / $)</label>
+          <input type="number" id="btCapital" class="styled-input" value="100000" step="5000">
         </div>
 
         <div class="input-field-group">
