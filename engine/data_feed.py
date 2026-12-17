@@ -39,8 +39,21 @@ class DataFeedManager:
         self._init_exchange()
         self.candle_cache: Dict[str, pd.DataFrame] = {}
         self.live_prices: Dict[str, float] = dict(WATCHLIST_DEFAULTS)
+        self.symbol_quality: Dict[str, str] = {}
         self.is_synthetic_mode = False
+        self.allow_synthetic_fallback: Optional[bool] = None
         self._equity_feed = None
+
+    def _can_use_synthetic(self) -> bool:
+        if self.allow_synthetic_fallback is not None:
+            return self.allow_synthetic_fallback
+        from intel.settings import get_settings
+        return get_settings().allow_synthetic_fallback
+
+    def get_symbol_quality(self, symbol: str) -> str:
+        if self.is_equity_symbol(symbol):
+            return self._get_equity_feed().get_symbol_quality(symbol)
+        return self.symbol_quality.get(symbol, "SIMULATED" if self.is_synthetic_mode else "LIVE")
 
     def _get_equity_feed(self):
         if self._equity_feed is None:
@@ -143,13 +156,22 @@ class DataFeedManager:
                 if ohlcv and len(ohlcv) >= 30:
                     df = pd.DataFrame(ohlcv, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
                     self.candle_cache[cache_key] = df
+                    self.symbol_quality[symbol] = "LIVE"
                     if len(df) > 0:
                         self.live_prices[symbol] = float(df.iloc[-1]['close'])
                     return df
             except Exception as e:
-                print(f"[DataFeed] Live fetch failed for {symbol} ({e}). Switching to synthetic generator.")
+                print(f"[DataFeed] Live fetch failed for {symbol} ({e}).")
                 self.is_synthetic_mode = True
 
+        if not self._can_use_synthetic():
+            from intel.models import LiveDataUnavailableError
+            self.symbol_quality[symbol] = "STALE"
+            raise LiveDataUnavailableError(
+                f"Live exchange feed unavailable for {symbol} and ALLOW_SYNTHETIC_FALLBACK=false"
+            )
+
+        self.symbol_quality[symbol] = "SIMULATED"
         # Fallback or synthetic generation
         if cache_key in self.candle_cache:
             df = self.candle_cache[cache_key]

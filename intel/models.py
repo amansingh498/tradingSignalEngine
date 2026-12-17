@@ -14,6 +14,11 @@ Horizon = Literal["1D", "1W", "2W"]
 Tier = Literal["T1", "T2", "T3"]
 GroupCode = Literal["CE", "FU", "FL", "SP", "MI", "GL", "SE", "TE"]
 Scope = Literal["symbol", "sector", "market"]
+DataQuality = Literal["LIVE", "DELAYED", "STALE", "SIMULATED"]
+
+
+class LiveDataUnavailableError(RuntimeError):
+    """Raised when live market data fails and ALLOW_SYNTHETIC_FALLBACK=false."""
 
 
 def utc_now() -> datetime:
@@ -192,4 +197,5 @@ class Scorecard(BaseModel):
     contributions: List[Contribution] = Field(default_factory=list)
     flags: ScorecardFlags = Field(default_factory=ScorecardFlags)
     upcoming: List[UpcomingItem] = Field(default_factory=list)
+    data_quality: DataQuality = "LIVE"
     disclaimer: str = "Quantitative signal intelligence for research & informational purposes only. Not investment advice."

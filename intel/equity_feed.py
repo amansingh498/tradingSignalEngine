@@ -17,6 +17,8 @@ from typing import Dict, List, Optional
 import pandas as pd
 
 from engine.data_feed import TIMEFRAME_SECONDS
+from intel.models import LiveDataUnavailableError
+from intel.settings import get_settings
 
 
 DEFAULT_NSE_WATCHLIST: List[str] = [
@@ -117,15 +119,31 @@ def to_yahoo_ticker(symbol: str, exchange: str = "NS") -> str:
 class EquityFeedManager:
     """Provides OHLCV DataFrames for NSE/BSE stocks matching DataFeedManager's schema."""
 
-    def __init__(self, allow_live: bool = True, live_ttl_seconds: float = 90.0):
+    def __init__(
+        self,
+        allow_live: bool = True,
+        live_ttl_seconds: float = 90.0,
+        allow_synthetic_fallback: Optional[bool] = None,
+    ):
         self.allow_live = allow_live
         self.live_ttl_seconds = live_ttl_seconds
+        self._explicit_synthetic = allow_synthetic_fallback
         self.candle_cache: Dict[str, pd.DataFrame] = {}
         self.cache_timestamps: Dict[str, float] = {}
+        self.cache_quality: Dict[str, str] = {}
         self.live_prices: Dict[str, float] = dict(NSE_SEED_PRICES)
+        self.symbol_quality: Dict[str, str] = {}
         self.is_synthetic_mode = not allow_live
         self._live_fail_count = 0
         self._failed_symbols: set[str] = set()
+
+    def _can_use_synthetic(self) -> bool:
+        if self._explicit_synthetic is not None:
+            return self._explicit_synthetic
+        return get_settings().allow_synthetic_fallback
+
+    def get_symbol_quality(self, symbol: str) -> str:
+        return self.symbol_quality.get(normalize_nse_symbol(symbol), "SIMULATED" if self.is_synthetic_mode else "LIVE")
 
     def _advance_synthetic_tick(self, df: pd.DataFrame, symbol: str) -> pd.DataFrame:
         if len(df) == 0:
@@ -245,13 +263,19 @@ class EquityFeedManager:
         cache_key = f"{clean_sym}:{timeframe}:{limit}"
         now_mono = time.monotonic()
         cached_at = self.cache_timestamps.get(cache_key, 0.0)
+        cached_quality = self.cache_quality.get(cache_key, "SIMULATED")
         is_fresh = cache_key in self.candle_cache and (now_mono - cached_at) < self.live_ttl_seconds
 
-        if is_fresh:
+        if is_fresh and (cached_quality == "LIVE" or self._can_use_synthetic()):
             df = self.candle_cache[cache_key]
             if advance_tick and (self.is_synthetic_mode or clean_sym in self._failed_symbols):
+                if not self._can_use_synthetic():
+                    self.symbol_quality[clean_sym] = "STALE"
+                    raise LiveDataUnavailableError(f"Live NSE feed unavailable for {clean_sym}")
                 df = self._advance_synthetic_tick(df, clean_sym)
                 self.candle_cache[cache_key] = df
+                self.cache_quality[cache_key] = "SIMULATED"
+                self.symbol_quality[clean_sym] = "SIMULATED"
             return df
 
         if self.allow_live and not self.is_synthetic_mode and clean_sym not in self._failed_symbols:
@@ -260,24 +284,36 @@ class EquityFeedManager:
                 self._live_fail_count = 0
                 self.candle_cache[cache_key] = df
                 self.cache_timestamps[cache_key] = now_mono
+                self.cache_quality[cache_key] = "LIVE"
                 self.live_prices[clean_sym] = float(df.iloc[-1]["close"])
+                self.symbol_quality[clean_sym] = "LIVE"
                 return df
             self._failed_symbols.add(clean_sym)
             self._live_fail_count += 1
             if self._live_fail_count >= 4:
                 self.is_synthetic_mode = True
 
+        if not self._can_use_synthetic():
+            self.symbol_quality[clean_sym] = "STALE"
+            raise LiveDataUnavailableError(
+                f"Live equity feed failed for {clean_sym} and ALLOW_SYNTHETIC_FALLBACK=false"
+            )
+
+        self.symbol_quality[clean_sym] = "SIMULATED"
         if cache_key in self.candle_cache:
             df = self._advance_synthetic_tick(self.candle_cache[cache_key], clean_sym)
             self.candle_cache[cache_key] = df
             self.cache_timestamps[cache_key] = now_mono
+            self.cache_quality[cache_key] = "SIMULATED"
             return df
 
         df = self.generate_synthetic_history(clean_sym, timeframe=timeframe, count=limit)
         self.candle_cache[cache_key] = df
         self.cache_timestamps[cache_key] = now_mono
+        self.cache_quality[cache_key] = "SIMULATED"
         return df
 
     def clear_cache(self) -> None:
         self.candle_cache.clear()
         self.cache_timestamps.clear()
+        self.cache_quality.clear()

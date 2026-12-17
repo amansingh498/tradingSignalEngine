@@ -245,9 +245,17 @@ class IntelConfigBundle:
         self,
         horizon_weights: Optional[Dict[str, Dict[str, float]]] = None,
         thresholds_patch: Optional[Dict[str, Any]] = None,
-        persist: bool = True,
+        persist: bool = False,
     ) -> str:
-        """Hot-updates weights/thresholds, optionally persists to YAML, and recomputes hash."""
+        """
+        Hot-updates weights/thresholds in memory and recomputes config_hash.
+        Only writes back to local YAML files if persist=True and ENV != prod;
+        production deployments persist immutable snapshots in config_versions DB table.
+        """
+        from intel.settings import get_settings
+
+        write_disk = bool(persist and not get_settings().is_prod)
+
         if horizon_weights:
             merged = dict(self.weights.horizon_weights)
             for h, group_map in horizon_weights.items():
@@ -263,7 +271,7 @@ class IntelConfigBundle:
                     merged[h][max_k] = round(merged[h][max_k] + diff, 6)
             new_weights = WeightsConfig(**{**self.weights.model_dump(), "horizon_weights": merged})
             self.weights = new_weights
-            if persist:
+            if write_disk:
                 with (self.config_dir / "weights.yaml").open("w", encoding="utf-8") as f:
                     yaml.safe_dump(self.weights.model_dump(), f, sort_keys=False)
 
@@ -275,7 +283,7 @@ class IntelConfigBundle:
                 else:
                     cur_t[section] = vals
             self.thresholds = ThresholdsConfig(**cur_t)
-            if persist:
+            if write_disk:
                 with (self.config_dir / "thresholds.yaml").open("w", encoding="utf-8") as f:
                     yaml.safe_dump(self.thresholds.model_dump(), f, sort_keys=False)
 
@@ -295,3 +303,30 @@ class IntelConfigBundle:
         self.yaml_blob = canonical
         self.config_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
         return self.config_hash
+
+    def apply_snapshot_json(self, blob: str) -> Optional[str]:
+        """Restores weights & thresholds from an immutable config_versions JSON snapshot."""
+        try:
+            data = json.loads(blob)
+            if "weights" in data:
+                self.weights = WeightsConfig(**data["weights"])
+            if "thresholds" in data:
+                self.thresholds = ThresholdsConfig(**data["thresholds"])
+            canonical = json.dumps(
+                {
+                    "sources": self.sources.model_dump(),
+                    "taxonomy": self.taxonomy.model_dump(),
+                    "sensitivities": self.sensitivities.model_dump(),
+                    "policy_map": self.policy_map.model_dump(),
+                    "weights": self.weights.model_dump(),
+                    "thresholds": self.thresholds.model_dump(),
+                    "companies_count": len(self.companies),
+                    "holidays_count": len(self.holidays),
+                },
+                sort_keys=True,
+            )
+            self.yaml_blob = canonical
+            self.config_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+            return self.config_hash
+        except Exception:
+            return None
