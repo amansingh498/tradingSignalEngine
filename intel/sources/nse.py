@@ -147,6 +147,8 @@ class NseMarketDataAdapter(SourceAdapter):
             enabled=enabled,
             rate_limit_per_min=rate_limit_per_min,
         )
+        self.latest_board_meetings: List[CalendarEvent] = []
+        self.latest_fii_dii: Optional[Dict[str, float]] = None
 
     def parse_bhavcopy_csv(self, csv_text: str, trade_date: Optional[date] = None) -> List[FlowSnapshot]:
         snapshots: List[FlowSnapshot] = []
@@ -273,6 +275,7 @@ class NseMarketDataAdapter(SourceAdapter):
                     fii_resp = await client.get(self.FII_DII_URL, headers=headers, cookies=cookies)
                     if fii_resp.status_code == 200:
                         fii_data = self.parse_fii_dii_json(fii_resp.json())
+                        self.latest_fii_dii = fii_data
                         docs.append(
                             RawDocument(
                                 source_id=self.source_id,
@@ -286,6 +289,12 @@ class NseMarketDataAdapter(SourceAdapter):
                                 metadata={"kind": "fii_dii", **fii_data},
                             )
                         )
+                except Exception:
+                    pass
+                try:
+                    bm_resp = await client.get(self.BOARD_MEETINGS_URL, headers=headers, cookies=cookies)
+                    if bm_resp.status_code == 200:
+                        self.latest_board_meetings = self.parse_board_meetings(bm_resp.json())
                 except Exception:
                     pass
                 try:

@@ -14,8 +14,8 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from sqlalchemy import select
 
 from intel.config_loader import IntelConfigBundle
-from intel.db import EventRow, IntelDatabase, RawDocumentRow, SourceRow, CalendarEventRow, MacroZScoreRow
-from intel.models import CalendarEvent, Event, RawDocument, Scorecard
+from intel.db import EventRow, IntelDatabase, RawDocumentRow, SourceRow, CalendarEventRow, MacroZScoreRow, FlowSnapshotRow
+from intel.models import CalendarEvent, Event, MacroZScore, RawDocument, Scorecard
 from intel.pipeline.classify_rules import classify_document_rules
 from intel.pipeline.dedupe import DocumentDeduplicator
 from intel.pipeline.entities import EntityResolver
@@ -284,14 +284,70 @@ class IntelPipelineCoordinator:
                 src_row.last_error = adapter.last_error
                 src_row.fail_count = adapter.fail_count
                 src_row.avg_lag_seconds = adapter.avg_lag_seconds
-                await session.commit()
+
+            if isinstance(adapter, NseMarketDataAdapter):
+                for cev in adapter.latest_board_meetings:
+                    if cev.symbol and cev.symbol in self.config.companies:
+                        existing_bm = await session.get(CalendarEventRow, cev.id)
+                        if not existing_bm:
+                            session.add(
+                                CalendarEventRow(
+                                    id=cev.id,
+                                    date=cev.date,
+                                    time_ist=cev.time_ist,
+                                    scope=cev.scope,
+                                    symbol=cev.symbol,
+                                    sector=cev.sector,
+                                    type=cev.type,
+                                    importance=cev.importance,
+                                    source=cev.source,
+                                    title=cev.title,
+                                )
+                            )
+                if adapter.latest_fii_dii:
+                    fii_cr = float(adapter.latest_fii_dii.get("fii_net_cr", 0.0))
+                    dii_cr = float(adapter.latest_fii_dii.get("dii_net_cr", 0.0))
+                    now_ts = datetime.now(timezone.utc)
+                    z_fii = max(-3.0, min(3.0, fii_cr / 2500.0))
+                    self.macro_adapter.latest_zscores["fii_flow"] = MacroZScore(
+                        variable="fii_flow",
+                        ts=now_ts,
+                        value=fii_cr,
+                        delta_1d=fii_cr,
+                        delta_5d=fii_cr,
+                        z_1d=round(z_fii, 4),
+                        z_5d=round(z_fii, 4),
+                    )
+                    today_d = now_ts.date()
+                    for sym in list(self.config.companies.keys())[:15]:
+                        existing_flow = await session.execute(
+                            select(FlowSnapshotRow).where(
+                                FlowSnapshotRow.symbol == sym,
+                                FlowSnapshotRow.date == today_d,
+                            )
+                        )
+                        f_row = existing_flow.scalar_one_or_none()
+                        if f_row:
+                            f_row.fii_net_cr = fii_cr
+                            f_row.dii_net_cr = dii_cr
+                        else:
+                            session.add(
+                                FlowSnapshotRow(
+                                    symbol=sym,
+                                    date=today_d,
+                                    fii_net_cr=fii_cr,
+                                    dii_net_cr=dii_cr,
+                                )
+                            )
+
+            await session.commit()
         events = await self.ingest_documents(docs)
         return len(events)
 
     async def run_initial_sync(self) -> None:
         await self.sync_calendar_baseline()
         # Seed immediate baseline macro zscores offline-fast so startup never stalls,
-        # then refresh live macro + RSS sources asynchronously in the background.
+        # then refresh live macro + NSE/regulatory/RSS sources asynchronously in background.
         if not self.macro_adapter.latest_zscores:
             prev_live = self.macro_adapter.allow_live
             self.macro_adapter.allow_live = False
@@ -306,7 +362,16 @@ class IntelPipelineCoordinator:
                     await self.refresh_macro()
                 except Exception as exc:
                     logger.debug("Background macro refresh error: %s", exc)
-                for src_id in ("moneycontrol", "news_general", "pib", "rbi", "sebi"):
+                for src_id in (
+                    "nse_corp_ann",
+                    "bse_ann",
+                    "nse_data",
+                    "pib",
+                    "rbi",
+                    "sebi",
+                    "moneycontrol",
+                    "news_general",
+                ):
                     try:
                         await self.run_source_poll(src_id)
                     except Exception as exc:

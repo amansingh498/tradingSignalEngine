@@ -113,11 +113,22 @@ class DataFeedManager:
         self.live_prices[symbol] = round(curr_price, 4)
         return pd.DataFrame(rows)
 
-    async def get_candles(self, symbol: str, timeframe: str = "15m", limit: int = 150) -> pd.DataFrame:
+    async def get_candles(
+        self,
+        symbol: str,
+        timeframe: str = "15m",
+        limit: int = 150,
+        advance_tick: bool = False,
+    ) -> pd.DataFrame:
         """Fetches candles from exchange (crypto) or NSE equity feed, with synthetic fallback."""
         if self.is_equity_symbol(symbol):
             eq_feed = self._get_equity_feed()
-            df = await eq_feed.get_candles(symbol, timeframe=timeframe, limit=limit)
+            df = await eq_feed.get_candles(
+                symbol,
+                timeframe=timeframe,
+                limit=limit,
+                advance_tick=advance_tick,
+            )
             if len(df) > 0:
                 self.live_prices[symbol.strip().upper()] = float(df.iloc[-1]["close"])
             return df

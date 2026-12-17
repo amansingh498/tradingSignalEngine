@@ -12,11 +12,27 @@ import hashlib
 import math
 import random
 import time
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 import pandas as pd
 
 from engine.data_feed import TIMEFRAME_SECONDS
+
+
+DEFAULT_NSE_WATCHLIST: List[str] = [
+    "RELIANCE",
+    "TCS",
+    "HDFCBANK",
+    "ICICIBANK",
+    "INFY",
+    "SBIN",
+    "LT",
+    "SUNPHARMA",
+    "ONGC",
+    "BPCL",
+    "INDIGO",
+    "TATAMOTORS",
+]
 
 
 # Seed prices (INR) for the 50 NSE watchlist stocks when offline/synthetic
@@ -101,12 +117,34 @@ def to_yahoo_ticker(symbol: str, exchange: str = "NS") -> str:
 class EquityFeedManager:
     """Provides OHLCV DataFrames for NSE/BSE stocks matching DataFeedManager's schema."""
 
-    def __init__(self, allow_live: bool = True):
+    def __init__(self, allow_live: bool = True, live_ttl_seconds: float = 90.0):
         self.allow_live = allow_live
+        self.live_ttl_seconds = live_ttl_seconds
         self.candle_cache: Dict[str, pd.DataFrame] = {}
+        self.cache_timestamps: Dict[str, float] = {}
         self.live_prices: Dict[str, float] = dict(NSE_SEED_PRICES)
         self.is_synthetic_mode = not allow_live
         self._live_fail_count = 0
+
+    def _advance_synthetic_tick(self, df: pd.DataFrame, symbol: str) -> pd.DataFrame:
+        if len(df) == 0:
+            return df
+        last_close = float(df.iloc[-1]["close"])
+        seed = int(hashlib.md5(f"{symbol}:{int(time.time() // 2)}".encode()).hexdigest()[:8], 16)
+        rng = random.Random(seed)
+        delta = last_close * rng.gauss(0.0, 0.00045)
+        new_close = round(max(1.0, last_close + delta), 2)
+        new_high = round(max(float(df.iloc[-1]["high"]), new_close), 2)
+        new_low = round(min(float(df.iloc[-1]["low"]), new_close), 2)
+        new_vol = round(float(df.iloc[-1]["volume"]) + rng.uniform(500.0, 4500.0), 2)
+
+        df = df.copy()
+        df.at[df.index[-1], "close"] = new_close
+        df.at[df.index[-1], "high"] = new_high
+        df.at[df.index[-1], "low"] = new_low
+        df.at[df.index[-1], "volume"] = new_vol
+        self.live_prices[normalize_nse_symbol(symbol)] = new_close
+        return df
 
     def generate_synthetic_history(
         self,
@@ -195,27 +233,49 @@ class EquityFeedManager:
         except Exception:
             return None
 
-    async def get_candles(self, symbol: str, timeframe: str = "1d", limit: int = 160) -> pd.DataFrame:
+    async def get_candles(
+        self,
+        symbol: str,
+        timeframe: str = "1d",
+        limit: int = 160,
+        advance_tick: bool = False,
+    ) -> pd.DataFrame:
         clean_sym = normalize_nse_symbol(symbol)
         cache_key = f"{clean_sym}:{timeframe}:{limit}"
+        now_mono = time.monotonic()
+        cached_at = self.cache_timestamps.get(cache_key, 0.0)
+        is_fresh = cache_key in self.candle_cache and (now_mono - cached_at) < self.live_ttl_seconds
 
-        if cache_key in self.candle_cache:
-            return self.candle_cache[cache_key]
+        if is_fresh:
+            df = self.candle_cache[cache_key]
+            if advance_tick and self.is_synthetic_mode:
+                df = self._advance_synthetic_tick(df, clean_sym)
+                self.candle_cache[cache_key] = df
+            return df
 
         if self.allow_live and not self.is_synthetic_mode:
             df = await asyncio.to_thread(self._fetch_yfinance_sync, clean_sym, timeframe, limit)
             if df is not None and len(df) >= 20:
                 self._live_fail_count = 0
                 self.candle_cache[cache_key] = df
+                self.cache_timestamps[cache_key] = now_mono
                 self.live_prices[clean_sym] = float(df.iloc[-1]["close"])
                 return df
             self._live_fail_count += 1
             if self._live_fail_count >= 2:
                 self.is_synthetic_mode = True
 
+        if cache_key in self.candle_cache:
+            df = self._advance_synthetic_tick(self.candle_cache[cache_key], clean_sym)
+            self.candle_cache[cache_key] = df
+            self.cache_timestamps[cache_key] = now_mono
+            return df
+
         df = self.generate_synthetic_history(clean_sym, timeframe=timeframe, count=limit)
         self.candle_cache[cache_key] = df
+        self.cache_timestamps[cache_key] = now_mono
         return df
 
     def clear_cache(self) -> None:
         self.candle_cache.clear()
+        self.cache_timestamps.clear()
