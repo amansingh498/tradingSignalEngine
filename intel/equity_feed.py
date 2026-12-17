@@ -31,7 +31,7 @@ DEFAULT_NSE_WATCHLIST: List[str] = [
     "ONGC",
     "BPCL",
     "INDIGO",
-    "TATAMOTORS",
+    "M&M",
 ]
 
 
@@ -125,6 +125,7 @@ class EquityFeedManager:
         self.live_prices: Dict[str, float] = dict(NSE_SEED_PRICES)
         self.is_synthetic_mode = not allow_live
         self._live_fail_count = 0
+        self._failed_symbols: set[str] = set()
 
     def _advance_synthetic_tick(self, df: pd.DataFrame, symbol: str) -> pd.DataFrame:
         if len(df) == 0:
@@ -248,12 +249,12 @@ class EquityFeedManager:
 
         if is_fresh:
             df = self.candle_cache[cache_key]
-            if advance_tick and self.is_synthetic_mode:
+            if advance_tick and (self.is_synthetic_mode or clean_sym in self._failed_symbols):
                 df = self._advance_synthetic_tick(df, clean_sym)
                 self.candle_cache[cache_key] = df
             return df
 
-        if self.allow_live and not self.is_synthetic_mode:
+        if self.allow_live and not self.is_synthetic_mode and clean_sym not in self._failed_symbols:
             df = await asyncio.to_thread(self._fetch_yfinance_sync, clean_sym, timeframe, limit)
             if df is not None and len(df) >= 20:
                 self._live_fail_count = 0
@@ -261,8 +262,9 @@ class EquityFeedManager:
                 self.cache_timestamps[cache_key] = now_mono
                 self.live_prices[clean_sym] = float(df.iloc[-1]["close"])
                 return df
+            self._failed_symbols.add(clean_sym)
             self._live_fail_count += 1
-            if self._live_fail_count >= 2:
+            if self._live_fail_count >= 4:
                 self.is_synthetic_mode = True
 
         if cache_key in self.candle_cache:
