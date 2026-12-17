@@ -18,6 +18,7 @@ from engine.indicators import compute_all_indicators
 from engine.confluence import ConfluenceEngine, ConfluenceConfig, SignalDetail
 from engine.data_feed import DataFeedManager, WATCHLIST_DEFAULTS
 from engine.backtester import StrategyBacktester
+from intel.api import IntelRuntime, router as intel_router, set_intel_runtime
 
 
 class BacktestRequest(BaseModel):
@@ -123,16 +124,28 @@ async def market_streaming_loop():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Preload initial candles
+    # Preload initial crypto candles
     for sym in WATCHLIST_DEFAULTS.keys():
         await data_feed.get_candles(sym, timeframe="15m", limit=120)
+
+    # Initialize Stock Intelligence Engine (intel/)
+    intel_rt = IntelRuntime(
+        confluence_engine=confluence_engine,
+        ws_broadcast=ws_manager.broadcast,
+        allow_live_network=True,
+    )
+    set_intel_runtime(intel_rt)
+    await intel_rt.startup(start_scheduler=True, initial_sync=True)
+
     task = asyncio.create_task(market_streaming_loop())
     yield
     task.cancel()
+    await intel_rt.shutdown()
     await data_feed.close()
 
 
 app = FastAPI(title="Aslan Trading Signal Engine", version="1.0.0", lifespan=lifespan)
+app.include_router(intel_router)
 
 app.add_middleware(
     CORSMiddleware,
@@ -239,6 +252,16 @@ async def update_config(req: ConfigUpdateRequest):
             setattr(confluence_config, k, v)
     confluence_engine = ConfluenceEngine(confluence_config)
     backtester = StrategyBacktester(confluence_engine)
+    try:
+        from intel.api import get_intel_runtime
+        from intel.scoring.explain import ScorecardEngine
+
+        rt = get_intel_runtime()
+        rt.confluence_engine = confluence_engine
+        rt.scorecard_engine = ScorecardEngine(rt.config, confluence_engine)
+        rt.latest_scorecards.clear()
+    except Exception:
+        pass
     return {"status": "updated", "config": confluence_config.model_dump()}
 
 
