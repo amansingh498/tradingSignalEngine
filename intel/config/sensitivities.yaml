@@ -1,0 +1,319 @@
+# Sector & Company Sensitivities to Macro & Global Variables
+# Beta values in [-1.0, +1.0]: response of sector/stock to a +1 std-dev rise in the variable.
+# Company-level overrides take precedence over sector defaults.
+
+version: "1.0.0"
+
+variables:
+  brent:
+    label: "Brent Crude Oil"
+    unit: "USD/bbl"
+    group: "GL"
+    is_overnight: false
+  usdinr:
+    label: "USD/INR (INR weaker = +)"
+    unit: "INR"
+    group: "MI"
+    is_overnight: false
+  us10y:
+    label: "US 10Y Treasury Yield"
+    unit: "%"
+    group: "GL"
+    is_overnight: false
+  rate_cut_expectation:
+    label: "India Rate-Cut Expectation (neg z of 10Y G-sec)"
+    unit: "z"
+    group: "MI"
+    is_overnight: false
+  nasdaq:
+    label: "Nasdaq Composite"
+    unit: "pts"
+    group: "GL"
+    is_overnight: true
+  sp500:
+    label: "S&P 500"
+    unit: "pts"
+    group: "GL"
+    is_overnight: true
+  gift_nifty:
+    label: "GIFT Nifty Gap"
+    unit: "pts"
+    group: "GL"
+    is_overnight: true
+  india_vix:
+    label: "India VIX (rising = risk-off)"
+    unit: "pts"
+    group: "GL"
+    is_overnight: false
+  fii_flow:
+    label: "FII Net Equity Flow"
+    unit: "INR Cr"
+    group: "MI"
+    is_overnight: false
+  metals:
+    label: "Global Industrial Metals (Copper/LME)"
+    unit: "USD"
+    group: "GL"
+    is_overnight: false
+  monsoon_good:
+    label: "Monsoon / Rural Demand Proxy"
+    unit: "index"
+    group: "MI"
+    is_overnight: false
+
+sectors:
+  IT:
+    brent: 0.0
+    usdinr: 0.5
+    us10y: -0.2
+    rate_cut_expectation: 0.1
+    nasdaq: 0.6
+    sp500: 0.4
+    gift_nifty: 0.2
+    india_vix: -0.1
+    fii_flow: 0.2
+    metals: 0.0
+    monsoon_good: 0.0
+
+  Pharma:
+    brent: 0.0
+    usdinr: 0.3
+    us10y: 0.0
+    rate_cut_expectation: 0.0
+    nasdaq: 0.2
+    sp500: 0.15
+    gift_nifty: 0.1
+    india_vix: 0.0
+    fii_flow: 0.1
+    metals: 0.0
+    monsoon_good: 0.0
+
+  Private banks:
+    brent: -0.1
+    usdinr: -0.1
+    us10y: -0.2
+    rate_cut_expectation: 0.2
+    nasdaq: 0.2
+    sp500: 0.25
+    gift_nifty: 0.35
+    india_vix: -0.2
+    fii_flow: 0.6
+    metals: 0.0
+    monsoon_good: 0.1
+
+  PSU banks:
+    brent: -0.1
+    usdinr: -0.1
+    us10y: -0.3
+    rate_cut_expectation: 0.1
+    nasdaq: 0.0
+    sp500: 0.15
+    gift_nifty: 0.3
+    india_vix: -0.25
+    fii_flow: 0.4
+    metals: 0.0
+    monsoon_good: 0.1
+
+  NBFC/HFC:
+    brent: -0.1
+    usdinr: -0.1
+    us10y: -0.3
+    rate_cut_expectation: 0.6
+    nasdaq: 0.1
+    sp500: 0.15
+    gift_nifty: 0.25
+    india_vix: -0.2
+    fii_flow: 0.4
+    metals: 0.0
+    monsoon_good: 0.2
+
+  Auto:
+    brent: -0.3
+    usdinr: -0.2
+    us10y: -0.1
+    rate_cut_expectation: 0.4
+    nasdaq: 0.0
+    sp500: 0.15
+    gift_nifty: 0.25
+    india_vix: -0.15
+    fii_flow: 0.3
+    metals: -0.2
+    monsoon_good: 0.3
+
+  OMC:
+    brent: -0.7
+    usdinr: -0.3
+    us10y: 0.0
+    rate_cut_expectation: 0.1
+    nasdaq: 0.0
+    sp500: 0.05
+    gift_nifty: 0.15
+    india_vix: -0.1
+    fii_flow: 0.2
+    metals: 0.0
+    monsoon_good: 0.0
+
+  Upstream oil/gas:
+    brent: 0.7
+    usdinr: 0.2
+    us10y: 0.0
+    rate_cut_expectation: 0.0
+    nasdaq: 0.0
+    sp500: 0.1
+    gift_nifty: 0.15
+    india_vix: -0.05
+    fii_flow: 0.1
+    metals: 0.0
+    monsoon_good: 0.0
+
+  Aviation:
+    brent: -0.8
+    usdinr: -0.5
+    us10y: 0.0
+    rate_cut_expectation: 0.2
+    nasdaq: 0.0
+    sp500: 0.1
+    gift_nifty: 0.2
+    india_vix: -0.15
+    fii_flow: 0.2
+    metals: 0.0
+    monsoon_good: 0.0
+
+  Paints/Chemicals:
+    brent: -0.6
+    usdinr: -0.2
+    us10y: 0.0
+    rate_cut_expectation: 0.2
+    nasdaq: 0.0
+    sp500: 0.1
+    gift_nifty: 0.15
+    india_vix: -0.1
+    fii_flow: 0.2
+    metals: 0.0
+    monsoon_good: 0.0
+
+  Metals:
+    brent: 0.0
+    usdinr: 0.2
+    us10y: -0.1
+    rate_cut_expectation: 0.1
+    nasdaq: 0.2
+    sp500: 0.2
+    gift_nifty: 0.2
+    india_vix: -0.15
+    fii_flow: 0.2
+    metals: 0.8
+    monsoon_good: 0.0
+
+  FMCG:
+    brent: -0.2
+    usdinr: -0.1
+    us10y: 0.0
+    rate_cut_expectation: 0.1
+    nasdaq: 0.0
+    sp500: 0.05
+    gift_nifty: 0.15
+    india_vix: 0.0
+    fii_flow: 0.2
+    metals: 0.0
+    monsoon_good: 0.3
+
+  Realty:
+    brent: 0.0
+    usdinr: 0.0
+    us10y: -0.2
+    rate_cut_expectation: 0.6
+    nasdaq: 0.0
+    sp500: 0.1
+    gift_nifty: 0.2
+    india_vix: -0.2
+    fii_flow: 0.3
+    metals: 0.1
+    monsoon_good: 0.0
+
+  Infra/Capital goods:
+    brent: -0.1
+    usdinr: 0.0
+    us10y: -0.1
+    rate_cut_expectation: 0.3
+    nasdaq: 0.0
+    sp500: 0.15
+    gift_nifty: 0.25
+    india_vix: -0.15
+    fii_flow: 0.3
+    metals: 0.1
+    monsoon_good: 0.0
+
+  Telecom:
+    brent: 0.0
+    usdinr: -0.1
+    us10y: -0.1
+    rate_cut_expectation: 0.2
+    nasdaq: 0.1
+    sp500: 0.1
+    gift_nifty: 0.2
+    india_vix: -0.1
+    fii_flow: 0.3
+    metals: 0.0
+    monsoon_good: 0.0
+
+  Power/Utilities:
+    brent: -0.1
+    usdinr: -0.1
+    us10y: -0.2
+    rate_cut_expectation: 0.3
+    nasdaq: 0.0
+    sp500: 0.1
+    gift_nifty: 0.2
+    india_vix: -0.1
+    fii_flow: 0.2
+    metals: 0.0
+    monsoon_good: 0.0
+
+  Consumer Discretionary:
+    brent: -0.2
+    usdinr: -0.1
+    us10y: -0.1
+    rate_cut_expectation: 0.3
+    nasdaq: 0.1
+    sp500: 0.15
+    gift_nifty: 0.2
+    india_vix: -0.15
+    fii_flow: 0.3
+    metals: 0.0
+    monsoon_good: 0.2
+
+company_overrides:
+  ONGC:
+    brent: 0.8
+    usdinr: 0.25
+  OIL:
+    brent: 0.75
+  BPCL:
+    brent: -0.75
+  IOC:
+    brent: -0.75
+  HINDPETRO:
+    brent: -0.8
+  INDIGO:
+    brent: -0.85
+    usdinr: -0.55
+  RELIANCE:
+    brent: 0.25
+    usdinr: 0.15
+    fii_flow: 0.45
+    gift_nifty: 0.3
+  TCS:
+    nasdaq: 0.65
+    usdinr: 0.55
+  INFY:
+    nasdaq: 0.65
+    usdinr: 0.55
+  TATAMOTORS:
+    brent: -0.25
+    metals: -0.2
+    sp500: 0.25
+  HINDALCO:
+    metals: 0.85
+  TATASTEEL:
+    metals: 0.85

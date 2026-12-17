@@ -1,0 +1,287 @@
+# Deterministic Event Taxonomy (28 Event Types)
+# HL = half-life in NSE trading sessions (375 min/session)
+# horizon_mult = multipliers for 1D, 1W, 2W
+# mag in [0, 100]
+
+version: "1.0.0"
+
+event_types:
+  RESULT_SURPRISE:
+    group: CE
+    half_life_sessions: 5.0
+    horizon_mult: { "1D": 1.0, "1W": 0.8, "2W": 0.6 }
+    default_sign: 1
+    base_magnitude: 40.0
+    keywords: ["quarterly results", "q1", "q2", "q3", "q4", "pat", "net profit", "ebitda", "revenue", "financial results", "beats estimates", "misses estimates"]
+    regex_patterns: ["\\b(?:pat|net profit|ebitda)\\s+(?:up|rose|jumped|surged|grew|beats?)\\b", "\\b(?:pat|net profit|ebitda)\\s+(?:down|fell|slumped|declined|misses?)\\b"]
+    description: "Earnings / EBITDA surprise vs consensus or trailing YoY/QoQ"
+
+  GUIDANCE_CHANGE:
+    group: CE
+    half_life_sessions: 10.0
+    horizon_mult: { "1D": 0.7, "1W": 1.0, "2W": 0.9 }
+    default_sign: 1
+    base_magnitude: 35.0
+    keywords: ["guidance", "outlook", "fy26", "fy27", "revenue forecast", "margin guidance", "raises guidance", "cuts guidance", "lowers guidance"]
+    regex_patterns: ["\\b(?:raises?|lifts?|upgrades?|cuts?|lowers?|trims?)\\s+(?:fy\\d+\\s+)?guidance\\b"]
+    description: "Management forward revenue or margin guidance revision"
+
+  ORDER_WIN:
+    group: CE
+    half_life_sessions: 3.0
+    horizon_mult: { "1D": 1.0, "1W": 0.7, "2W": 0.4 }
+    default_sign: 1
+    base_magnitude: 35.0
+    keywords: ["bagged order", "order win", "letter of award", "loa", "work order", "contract worth", "received order", "l1 bidder"]
+    regex_patterns: ["\\b(?:bagged|won|received|awarded)\\s+(?:an?\\s+)?(?:order|contract|loa|work order)\\b"]
+    description: "New contract / order win scaled by TTM revenue"
+
+  CAPEX_EXPANSION:
+    group: CE
+    half_life_sessions: 15.0
+    horizon_mult: { "1D": 0.4, "1W": 0.8, "2W": 1.0 }
+    default_sign: 1
+    base_magnitude: 30.0
+    keywords: ["capex", "capacity expansion", "new plant", "greenfield", "brownfield", "commissioned", "commercial production"]
+    regex_patterns: ["\\b(?:capacity expansion|capex|new plant|commissioned)\\b"]
+    description: "Capacity expansion or new plant commissioning"
+
+  MNA_TARGET:
+    group: CE
+    half_life_sessions: 5.0
+    horizon_mult: { "1D": 1.0, "1W": 1.0, "2W": 0.9 }
+    default_sign: 1
+    base_magnitude: 45.0
+    keywords: ["open offer", "acquired by", "takeover", "delisting offer", "buyout"]
+    regex_patterns: ["\\bopen offer\\b", "\\bto be acquired\\b"]
+    description: "Company is an acquisition / open-offer target"
+
+  MNA_ACQUIRER:
+    group: CE
+    half_life_sessions: 5.0
+    horizon_mult: { "1D": 1.0, "1W": 0.8, "2W": 0.6 }
+    default_sign: 1
+    base_magnitude: 15.0
+    keywords: ["acquisition of", "acquire stake", "definitive agreement to acquire", "merger", "amalgamation"]
+    regex_patterns: ["\\b(?:to acquire|acquisition of|definitive agreement)\\b"]
+    description: "Company acquiring another business or stake"
+
+  FUNDRAISE_DILUTIVE:
+    group: CE
+    half_life_sessions: 5.0
+    horizon_mult: { "1D": 0.9, "1W": 0.8, "2W": 0.6 }
+    default_sign: -1
+    base_magnitude: 30.0
+    keywords: ["qip", "qualified institutional placement", "rights issue", "fpo", "preferential allotment", "floor price"]
+    regex_patterns: ["\\b(?:qip|qualified institutional placement|rights issue|fpo)\\b"]
+    description: "Dilutive equity fundraise (QIP, rights issue, non-promoter pref)"
+
+  FUNDRAISE_PROMOTER:
+    group: CE
+    half_life_sessions: 5.0
+    horizon_mult: { "1D": 0.9, "1W": 0.8, "2W": 0.6 }
+    default_sign: 1
+    base_magnitude: 25.0
+    keywords: ["promoter preferential", "promoter warrant", "promoter infusion", "promoter warrants"]
+    regex_patterns: ["\\bpromoter\\s+(?:infusion|preferential|warrants?)\\b"]
+    description: "Promoter equity / warrant infusion"
+
+  BUYBACK:
+    group: CE
+    half_life_sessions: 7.0
+    horizon_mult: { "1D": 0.8, "1W": 1.0, "2W": 0.8 }
+    default_sign: 1
+    base_magnitude: 35.0
+    keywords: ["buyback", "share repurchase", "tender offer"]
+    regex_patterns: ["\\b(?:share\\s+)?buyback\\b"]
+    description: "Share buyback announcement"
+
+  DIVIDEND_BONUS_SPLIT:
+    group: CE
+    half_life_sessions: 3.0
+    horizon_mult: { "1D": 1.0, "1W": 0.6, "2W": 0.3 }
+    default_sign: 1
+    base_magnitude: 15.0
+    keywords: ["dividend", "special dividend", "interim dividend", "final dividend", "bonus shares", "bonus issue", "stock split", "sub-division"]
+    regex_patterns: ["\\b(?:special dividend|interim dividend|bonus issue|stock split)\\b"]
+    description: "Dividend, bonus issue, or stock split"
+
+  PROMOTER_PLEDGE:
+    group: FL
+    half_life_sessions: 10.0
+    horizon_mult: { "1D": 0.5, "1W": 0.9, "2W": 1.0 }
+    default_sign: -1
+    base_magnitude: 35.0
+    keywords: ["pledge", "pledged shares", "creation of pledge", "release of pledge", "revocation of pledge"]
+    regex_patterns: ["\\b(?:creation|release|revocation)\\s+of\\s+pledge\\b"]
+    description: "Promoter share pledge creation or release"
+
+  INSIDER_TRADE:
+    group: FL
+    half_life_sessions: 5.0
+    horizon_mult: { "1D": 0.6, "1W": 1.0, "2W": 0.8 }
+    default_sign: 1
+    base_magnitude: 25.0
+    keywords: ["insider", "pit", "sast", "promoter bought", "promoter sold", "open market purchase", "disposal of shares"]
+    regex_patterns: ["\\b(?:insider|sast|pit)\\s+disclosure\\b"]
+    description: "PIT / SAST insider or promoter open-market trade"
+
+  BULK_BLOCK_DEAL:
+    group: FL
+    half_life_sessions: 3.0
+    horizon_mult: { "1D": 1.0, "1W": 0.6, "2W": 0.3 }
+    default_sign: 1
+    base_magnitude: 25.0
+    keywords: ["bulk deal", "block deal", "institutional buying", "stake sale"]
+    regex_patterns: ["\\b(?:bulk|block)\\s+deal\\b"]
+    description: "Exchange bulk or block deal"
+
+  RATING_CHANGE:
+    group: CE
+    half_life_sessions: 15.0
+    horizon_mult: { "1D": 0.5, "1W": 0.8, "2W": 1.0 }
+    default_sign: 1
+    base_magnitude: 35.0
+    keywords: ["crisil", "icra", "care ratings", "india ratings", "credit rating", "outlook revised", "reaffirmed", "upgraded", "downgraded"]
+    regex_patterns: ["\\bcredit\\s+rating\\b"]
+    description: "Credit rating upgrade or downgrade"
+
+  BROKER_RATING:
+    group: SE
+    half_life_sessions: 3.0
+    horizon_mult: { "1D": 1.0, "1W": 0.7, "2W": 0.4 }
+    default_sign: 1
+    base_magnitude: 20.0
+    keywords: ["target price", "brokerage", "initiates", "upgrades to buy", "downgrades to sell", "outperform", "underperform", "jefferies", "morgan stanley", "clsa", "goldman", "motilal"]
+    regex_patterns: ["\\btarget\\s+price\\b", "\\b(?:upgrades?|downgrades?)\\s+to\\b"]
+    description: "Sell-side broker rating or target price change"
+
+  MGMT_CHANGE:
+    group: CE
+    half_life_sessions: 7.0
+    horizon_mult: { "1D": 0.8, "1W": 1.0, "2W": 0.7 }
+    default_sign: -1
+    base_magnitude: 25.0
+    keywords: ["resignation of ceo", "resignation of cfo", "managing director resigns", "step down", "appointment of ceo", "appointment of md"]
+    regex_patterns: ["\\b(?:resignation|step\\s+down|cessation|appointment)\\s+of\\s+(?:md|ceo|cfo|managing director)\\b"]
+    description: "C-suite leadership resignation or appointment"
+
+  AUDITOR_FRAUD_DEFAULT:
+    group: CE
+    half_life_sessions: 20.0
+    horizon_mult: { "1D": 1.0, "1W": 1.0, "2W": 1.0 }
+    default_sign: -1
+    base_magnitude: 80.0
+    keywords: ["resignation of statutory auditor", "auditor resigns", "qualified opinion", "adverse opinion", "fraud", "loan default", "forensic audit", "sfio", "nclt insolvency", "insolvency petition"]
+    regex_patterns: ["\\b(?:resignation of (?:statutory )?auditor|qualified opinion|forensic audit|default(?:ed)? on)\\b"]
+    description: "Severe governance/solvency shock (triggers override)"
+
+  REGULATORY_ACTION:
+    group: CE
+    half_life_sessions: 10.0
+    horizon_mult: { "1D": 1.0, "1W": 1.0, "2W": 0.8 }
+    default_sign: -1
+    base_magnitude: 45.0
+    keywords: ["sebi order", "rbi penalty", "rbi restriction", "cci penalty", "ed raid", "show cause notice", "monetary penalty", "lending ban", "embargo"]
+    regex_patterns: ["\\b(?:sebi|rbi|cci|ed|income tax)\\s+(?:order|penalty|ban|restriction|raid|notice)\\b"]
+    description: "Regulatory penalty, investigation, or operational ban"
+
+  LITIGATION:
+    group: CE
+    half_life_sessions: 7.0
+    horizon_mult: { "1D": 0.9, "1W": 1.0, "2W": 0.8 }
+    default_sign: -1
+    base_magnitude: 25.0
+    keywords: ["arbitration", "supreme court", "high court", "nclat", "tax demand", "gst demand", "litigation", "lawsuit", "stay order"]
+    regex_patterns: ["\\b(?:tax demand|gst demand|arbitration award|court order)\\b"]
+    description: "Material litigation or tax demand outcome"
+
+  PRODUCT_REGULATORY:
+    group: CE
+    half_life_sessions: 10.0
+    horizon_mult: { "1D": 0.8, "1W": 1.0, "2W": 0.9 }
+    default_sign: 1
+    base_magnitude: 35.0
+    keywords: ["usfda", "form 483", "warning letter", "oai", "eir", "anda approval", "cdsco", "dcgi", "patent"]
+    regex_patterns: ["\\b(?:usfda|form 483|warning letter|anda approval|eir)\\b"]
+    description: "USFDA / CDSCO inspection, warning letter, or drug/product approval"
+
+  OPERATIONAL_INCIDENT:
+    group: CE
+    half_life_sessions: 7.0
+    horizon_mult: { "1D": 1.0, "1W": 0.9, "2W": 0.6 }
+    default_sign: -1
+    base_magnitude: 40.0
+    keywords: ["fire at plant", "plant shutdown", "labour strike", "cyberattack", "ransomware", "product recall", "outage", "accident at"]
+    regex_patterns: ["\\b(?:fire|explosion|shutdown|strike|cyberattack|recall)\\b"]
+    description: "Plant outage, fire, strike, cyberattack, or recall"
+
+  INDEX_CHANGE:
+    group: CE
+    half_life_sessions: 5.0
+    horizon_mult: { "1D": 0.6, "1W": 1.0, "2W": 0.8 }
+    default_sign: 1
+    base_magnitude: 40.0
+    keywords: ["nifty 50 inclusion", "nifty next 50", "msci inclusion", "msci exclusion", "ftse rebalance", "f&o inclusion"]
+    regex_patterns: ["\\b(?:nifty|msci|ftse|f&o)\\s+(?:inclusion|exclusion|addition|deletion)\\b"]
+    description: "Index or F&O inclusion / exclusion"
+
+  SURVEILLANCE:
+    group: CE
+    half_life_sessions: 5.0
+    horizon_mult: { "1D": 0.8, "1W": 1.0, "2W": 0.8 }
+    default_sign: -1
+    base_magnitude: 30.0
+    keywords: ["asm stage", "gsm stage", "t2t", "trade-to-trade", "f&o ban", "additional surveillance"]
+    regex_patterns: ["\\b(?:asm|gsm)\\s+stage\\b", "\\bf&o ban\\b"]
+    description: "Exchange surveillance (ASM/GSM, T2T, F&O ban)"
+
+  SECTOR_POLICY:
+    group: SP
+    half_life_sessions: 10.0
+    horizon_mult: { "1D": 0.6, "1W": 1.0, "2W": 1.0 }
+    default_sign: 1
+    base_magnitude: 40.0
+    keywords: ["pib", "gazette", "cabinet approval", "policy", "customs duty", "pli scheme", "windfall tax", "gst council", "rbi circular"]
+    regex_patterns: ["\\b(?:cabinet approves?|gazette notification|pli scheme|gst council)\\b"]
+    description: "Confirmed sector-wide government or regulatory policy"
+
+  GOV_STATEMENT:
+    group: SP
+    half_life_sessions: 3.0
+    horizon_mult: { "1D": 1.0, "1W": 0.7, "2W": 0.4 }
+    default_sign: 1
+    base_magnitude: 25.0
+    keywords: ["minister said", "ministry statement", "considering", "likely to", "proposal under consideration"]
+    regex_patterns: ["\\b(?:minister|ministry)\\s+(?:said|stated|plans|mulls|proposes)\\b"]
+    description: "Unconfirmed minister/official statement (capped at 40)"
+
+  MACRO_RELEASE:
+    group: MI
+    half_life_sessions: 3.0
+    horizon_mult: { "1D": 0.8, "1W": 1.0, "2W": 0.8 }
+    default_sign: 1
+    base_magnitude: 30.0
+    keywords: ["cpi", "inflation", "iip", "gdp", "wpi", "gst collection", "pmi", "mpc", "repo rate", "fomc", "nonfarm payroll"]
+    regex_patterns: ["\\b(?:cpi|iip|gdp|pmi|gst collection|repo rate)\\b"]
+    description: "Macroeconomic data release surprise"
+
+  GEOPOLITICAL:
+    group: GL
+    half_life_sessions: 7.0
+    horizon_mult: { "1D": 0.9, "1W": 1.0, "2W": 0.8 }
+    default_sign: -1
+    base_magnitude: 30.0
+    keywords: ["sanctions", "geopolitical", "middle east", "tariff war", "trade war", "red sea", "opec+"]
+    regex_patterns: ["\\b(?:sanctions|trade war|tariff war|opec\\+)\\b"]
+    description: "Geopolitical / global trade shock"
+
+  NEWS_NEUTRAL:
+    group: SE
+    half_life_sessions: 2.0
+    horizon_mult: { "1D": 1.0, "1W": 0.5, "2W": 0.2 }
+    default_sign: 0
+    base_magnitude: 10.0
+    keywords: []
+    regex_patterns: []
+    description: "Unclassified news text feeding Sentiment (SE) only"

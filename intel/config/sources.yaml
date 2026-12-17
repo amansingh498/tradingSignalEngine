@@ -1,0 +1,195 @@
+# Source Registry for Stock Intelligence Engine
+# Tier definitions:
+#   T1 = Official exchange / regulatory / government / company IR
+#   T2 = Reputable financial media / official macro aggregators / verified handles
+#   T3 = Social / unverified / secondary mentions
+
+sources:
+  - id: nse_corp_ann
+    name: NSE Corporate Announcements
+    tier: T1
+    method: http_json
+    poll_seconds_market: 60
+    poll_seconds_off: 300
+    parser: nse_announcements
+    enabled: true
+    rate_limit_per_min: 20
+    urls:
+      base: "https://www.nseindia.com"
+      announcements: "https://www.nseindia.com/api/corporate-announcements?index=equities"
+    notes: "Requires browser-like headers + session cookie; gracefully degrades if blocked."
+
+  - id: nse_data
+    name: NSE Market & Surveillance Data
+    tier: T1
+    method: http_json_csv
+    poll_seconds_market: 300
+    poll_seconds_off: 3600
+    parser: nse_market_data
+    enabled: true
+    rate_limit_per_min: 15
+    urls:
+      base: "https://www.nseindia.com"
+      board_meetings: "https://www.nseindia.com/api/corporate-board-meetings?index=equities"
+      fii_dii: "https://www.nseindia.com/api/fiidiiTradeReact"
+      bhavcopy_pattern: "https://nsearchives.nseindia.com/products/content/sec_bhavdata_full_{ddmmyyyy}.csv"
+      option_chain: "https://www.nseindia.com/api/option-chain-equities?symbol={symbol}"
+      fno_ban: "https://nsearchives.nseindia.com/content/fo/fo_secban.csv"
+    notes: "Board meetings, bulk/block deals, PIT/SAST, pledge, ASM/GSM, F&O ban, bhavcopy, OI/PCR, FII/DII."
+
+  - id: bse_ann
+    name: BSE Corporate Announcements
+    tier: T1
+    method: http_json_rss
+    poll_seconds_market: 60
+    poll_seconds_off: 300
+    parser: bse_announcements
+    enabled: true
+    rate_limit_per_min: 20
+    urls:
+      announcements: "https://api.bseindia.com/BseIndiaAPI/api/AnnSubCategoryGetData/w"
+    notes: "Cross-check against NSE filings and coverage for BSE-listed issues."
+
+  - id: company_ir
+    name: Company Investor Relations & Concalls
+    tier: T1
+    method: http_html_pdf
+    poll_seconds_market: 3600
+    poll_seconds_off: 14400
+    parser: company_ir_pdf
+    enabled: true
+    rate_limit_per_min: 10
+    urls: {}
+    notes: "Triggered on-demand when exchange filing links an IR release/presentation/PDF, plus daily sweep."
+
+  - id: moneycontrol
+    name: Moneycontrol Markets & Company News
+    tier: T2
+    method: rss
+    poll_seconds_market: 120
+    poll_seconds_off: 600
+    parser: rss_news
+    enabled: true
+    rate_limit_per_min: 15
+    urls:
+      latest_news: "https://www.moneycontrol.com/rss/latestnews.xml"
+      business: "https://www.moneycontrol.com/rss/business.xml"
+      markets: "https://www.moneycontrol.com/rss/marketreports.xml"
+    notes: "Store headline, short snippet, and URL only."
+
+  - id: news_general
+    name: Financial Press (ET / Business Standard / Mint / Reuters)
+    tier: T2
+    method: rss
+    poll_seconds_market: 120
+    poll_seconds_off: 600
+    parser: rss_news
+    enabled: true
+    rate_limit_per_min: 20
+    urls:
+      et_markets: "https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms"
+      et_stocks: "https://economictimes.indiatimes.com/markets/stocks/rssfeeds/2146842.cms"
+      mint_markets: "https://www.livemint.com/rss/markets"
+      bs_markets: "https://www.business-standard.com/rss/markets-106.rss"
+    notes: "Store headline, short snippet, and URL only."
+
+  - id: pib
+    name: Press Information Bureau (PIB)
+    tier: T1
+    method: rss
+    poll_seconds_market: 120
+    poll_seconds_off: 600
+    parser: pib_rss
+    enabled: true
+    rate_limit_per_min: 15
+    urls:
+      releases: "https://pib.gov.in/RssMain.aspx?ModId=6&Lang=1&Regid=3"
+    notes: "Official Government of India ministry press releases."
+
+  - id: rbi
+    name: Reserve Bank of India (RBI)
+    tier: T1
+    method: rss
+    poll_seconds_market: 120
+    poll_seconds_off: 600
+    parser: regulator_rss
+    enabled: true
+    rate_limit_per_min: 10
+    urls:
+      press_releases: "https://www.rbi.org.in/pressreleases_rss.xml"
+      notifications: "https://www.rbi.org.in/notifications_rss.xml"
+    notes: "MPC statements, repo/CRR policy, NBFC/bank regulatory circulars."
+
+  - id: sebi
+    name: Securities and Exchange Board of India (SEBI)
+    tier: T1
+    method: rss
+    poll_seconds_market: 120
+    poll_seconds_off: 600
+    parser: regulator_rss
+    enabled: true
+    rate_limit_per_min: 10
+    urls:
+      circulars: "https://www.sebi.gov.in/sebirss.xml"
+    notes: "SEBI circulars, orders, margin/F&O framework updates."
+
+  - id: mospi_gst
+    name: MoSPI & GST Council Releases
+    tier: T1
+    method: http_html_json
+    poll_seconds_market: 3600
+    poll_seconds_off: 43200
+    parser: macro_releases
+    enabled: true
+    rate_limit_per_min: 6
+    urls:
+      mospi: "https://www.mospi.gov.in/"
+    notes: "CPI, IIP, GDP, WPI, GST collections."
+
+  - id: x_accounts
+    name: Official Verified X Handles (API v2)
+    tier: T2
+    method: x_api_v2
+    poll_seconds_market: 90
+    poll_seconds_off: 300
+    parser: x_official
+    enabled: false
+    rate_limit_per_min: 10
+    urls:
+      api_base: "https://api.twitter.com/2"
+    notes: "Disabled until X_BEARER_TOKEN env var is configured. Never scrape X."
+
+  - id: global_macro
+    name: Global & Domestic Macro Indicators
+    tier: T1
+    method: market_quotes
+    poll_seconds_market: 120
+    poll_seconds_off: 300
+    parser: macro_series
+    enabled: true
+    rate_limit_per_min: 12
+    urls:
+      symbols:
+        brent: "BZ=F"
+        usdinr: "INR=X"
+        dxy: "DX-Y.NYB"
+        us10y: "^TNX"
+        sp500: "^GSPC"
+        nasdaq: "^IXIC"
+        india_vix: "^INDIAVIX"
+        nifty50: "^NSEI"
+        gold: "GC=F"
+        copper: "HG=F"
+    notes: "Fetches Brent, USDINR, DXY, US10Y, S&P 500, Nasdaq, India VIX, Gold, Copper, Nifty 50."
+
+  - id: econ_calendar
+    name: Economic & Corporate Calendar
+    tier: T2
+    method: calendar_feed
+    poll_seconds_market: 3600
+    poll_seconds_off: 43200
+    parser: calendar_events
+    enabled: true
+    rate_limit_per_min: 6
+    urls: {}
+    notes: "RBI MPC, FOMC, US CPI/NFP, OPEC+, India macro releases, F&O expiries, board meetings."

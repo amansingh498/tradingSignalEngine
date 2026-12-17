@@ -1,0 +1,137 @@
+# Government Ministries, Regulators & Policy Transmission Map
+# Handles are config items — verify official handle status before enabling x_accounts.
+
+version: "1.0.0"
+
+authorities:
+  - id: finance_cbic
+    name: "Ministry of Finance / CBIC"
+    tier: T1
+    handles: ["FinMinIndia", "nsitharaman", "cbic_india"]
+    sectors: ["Private banks", "PSU banks", "NBFC/HFC", "FMCG", "Auto", "Infra/Capital goods", "Consumer Discretionary"]
+    market_wide: true
+    trigger_keywords: ["budget", "gst rate", "gst council", "customs duty", "stt", "capital gains", "disinvestment", "fiscal deficit", "import duty"]
+    positive_keywords: ["tax cut", "gst cut", "duty reduction", "capex boost", "incentive", "relief", "exemption", "reform"]
+    negative_keywords: ["tax hike", "stt hike", "cess", "duty hike", "windfall", "surcharge", "capital gains hike"]
+    default_magnitude: 45
+
+  - id: commerce
+    name: "Ministry of Commerce and Industry"
+    tier: T1
+    handles: ["CimGOI", "PiyushGoyal"]
+    sectors: ["IT", "Pharma", "Metals", "Auto", "Paints/Chemicals"]
+    market_wide: false
+    trigger_keywords: ["tariff", "fta", "anti-dumping", "export ban", "pli", "trade agreement", "export duty", "safeguard duty"]
+    positive_keywords: ["pli approval", "fta signed", "anti-dumping duty imposed", "export incentive", "tariff relief"]
+    negative_keywords: ["export ban", "export duty", "retaliatory tariff", "import restriction"]
+    default_magnitude: 40
+
+  - id: railways
+    name: "Ministry of Railways"
+    tier: T1
+    handles: ["RailMinIndia", "AshwiniVaishnaw"]
+    sectors: ["Infra/Capital goods"]
+    market_wide: false
+    trigger_keywords: ["railway tender", "wagon order", "vande bharat", "freight corridor", "kavach", "rolling stock"]
+    positive_keywords: ["tender awarded", "procurement approved", "capex allocation", "wagon order", "vande bharat order"]
+    negative_keywords: ["tender cancelled", "delay", "capex cut"]
+    default_magnitude: 38
+
+  - id: petroleum
+    name: "Ministry of Petroleum and Natural Gas"
+    tier: T1
+    handles: ["PetroleumMin", "HardeepSPuri"]
+    sectors: ["OMC", "Upstream oil/gas", "Paints/Chemicals", "Aviation"]
+    market_wide: false
+    trigger_keywords: ["excise duty", "windfall tax", "petrol price", "diesel price", "apm gas", "cgd", "refinery", "atf"]
+    positive_keywords: ["windfall tax cut", "windfall tax scrapped", "apm price hike", "excise cut", "margin relief"]
+    negative_keywords: ["price freeze", "price cut ordered", "windfall tax hike", "excise hike", "subsidy burden"]
+    default_magnitude: 45
+
+  - id: civil_aviation
+    name: "Ministry of Civil Aviation"
+    tier: T1
+    handles: ["MoCA_GoI"]
+    sectors: ["Aviation"]
+    market_wide: false
+    trigger_keywords: ["airfare cap", "airport privatisation", "atf", "bilateral flying rights", "dgca", "uday", "udan"]
+    positive_keywords: ["airfare cap removed", "atf gst", "privatisation", "capacity expansion"]
+    negative_keywords: ["airfare cap", "dgca grounding", "slot restriction", "penalty"]
+    default_magnitude: 40
+
+  - id: roads_power_defence
+    name: "Ministries of Road Transport, Power & Defence"
+    tier: T1
+    handles: ["MORTHIndia", "MinOfPower", "DefProIndia", "rajnathsingh"]
+    sectors: ["Infra/Capital goods", "Power/Utilities", "Auto"]
+    market_wide: false
+    trigger_keywords: ["nhai awards", "tariff order", "defence procurement", "dac approval", "aon", "transmission bid", "solar", "thermal", "ev subsidy"]
+    positive_keywords: ["dac approval", "aon granted", "nhai award", "tariff hike", "fame", "pm e-drive", "procurement clearance"]
+    negative_keywords: ["order cancelled", "tariff cut", "subsidy cut", "blacklist"]
+    default_magnitude: 42
+
+  - id: meity_telecom
+    name: "MeitY & Department of Telecom"
+    tier: T1
+    handles: ["GoI_MeitY", "DoT_India"]
+    sectors: ["Telecom", "IT"]
+    market_wide: false
+    trigger_keywords: ["spectrum", "agr", "semiconductor scheme", "data rules", "dpdp", "tariff hike", "5g"]
+    positive_keywords: ["agr relief", "spectrum moratorium", "semiconductor approval", "pli approved"]
+    negative_keywords: ["agr demand", "spectrum penalty", "data fine", "restriction"]
+    default_magnitude: 42
+
+  - id: health
+    name: "Ministry of Health & Regulators"
+    tier: T1
+    handles: ["MoHFW_INDIA"]
+    sectors: ["Pharma"]
+    market_wide: false
+    trigger_keywords: ["nlem", "price cap", "usfda", "cdsco", "jan aushadhi", "essential medicines"]
+    positive_keywords: ["approval", "clearance", "exempted from price cap"]
+    negative_keywords: ["nlem addition", "price cap", "ban", "import alert"]
+    default_magnitude: 38
+
+  - id: agriculture_food
+    name: "Ministry of Agriculture & Food"
+    tier: T1
+    handles: ["AgriGoI"]
+    sectors: ["FMCG", "Consumer Discretionary"]
+    market_wide: false
+    trigger_keywords: ["msp", "export ban", "stock limit", "monsoon", "sugar", "edible oil", "ethanol"]
+    positive_keywords: ["export ban lifted", "ethanol price hike", "good monsoon", "msp hike"]
+    negative_keywords: ["export ban", "stock limit", "import duty cut on edible oil", "deficient monsoon"]
+    default_magnitude: 35
+
+  - id: rbi
+    name: "Reserve Bank of India (RBI)"
+    tier: T1
+    handles: ["RBI"]
+    sectors: ["Private banks", "PSU banks", "NBFC/HFC", "Realty", "Auto"]
+    market_wide: true
+    trigger_keywords: ["repo rate", "crr", "slr", "risk weight", "mpc", "liquidity", "ban on onboarding", "lending ban", "pca"]
+    positive_keywords: ["repo rate cut", "crr cut", "liquidity injection", "omo purchase", "restriction lifted", "accommodative"]
+    negative_keywords: ["repo rate hike", "crr hike", "risk weight increase", "ban on onboarding", "supervisory restriction", "hawkish"]
+    default_magnitude: 55
+
+  - id: sebi
+    name: "Securities and Exchange Board of India (SEBI)"
+    tier: T1
+    handles: ["SEBI_India"]
+    sectors: ["Private banks", "PSU banks", "NBFC/HFC"]
+    market_wide: true
+    trigger_keywords: ["f&o rules", "margin", "circuit", "investigation", "esg", "settlement", "mutual fund", "ter"]
+    positive_keywords: ["ease of doing business", "margin relief", "settlement window"]
+    negative_keywords: ["lot size hike", "margin hike", "restriction", "investigation", "adjudication penalty", "debarred"]
+    default_magnitude: 40
+
+  - id: steel_mines_coal_chem
+    name: "Steel, Mines, Coal, Heavy Industries & Chemicals"
+    tier: T1
+    handles: ["SteelMinIndia", "CoalMinistry", "MinesMinIndia"]
+    sectors: ["Metals", "Power/Utilities", "Paints/Chemicals", "Auto"]
+    market_wide: false
+    trigger_keywords: ["iron ore", "coking coal", "royalty", "captive mine", "steel safeguard", "fertiliser subsidy"]
+    positive_keywords: ["safeguard duty", "mine auction win", "subsidy clearance", "coal linkage"]
+    negative_keywords: ["royalty hike", "export duty on steel", "environmental ban", "subsidy reduction"]
+    default_magnitude: 38

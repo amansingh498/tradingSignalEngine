@@ -1,0 +1,221 @@
+"""
+NSE/BSE Equity OHLCV Candle Feed.
+Fetches historical and live equity candles via yfinance (.NS/.BO), returning
+the exact DataFrame schema used by engine/data_feed.py:
+  ['timestamp', 'open', 'high', 'low', 'close', 'volume'] (timestamp in ms).
+Includes deterministic seeded synthetic fallback so offline/local runs and tests work reliably.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import math
+import random
+import time
+from typing import Dict, Optional
+
+import pandas as pd
+
+from engine.data_feed import TIMEFRAME_SECONDS
+
+
+# Seed prices (INR) for the 50 NSE watchlist stocks when offline/synthetic
+NSE_SEED_PRICES: Dict[str, float] = {
+    "RELIANCE": 1295.0,
+    "TCS": 4180.0,
+    "HDFCBANK": 1765.0,
+    "BHARTIARTL": 1620.0,
+    "ICICIBANK": 1310.0,
+    "INFY": 1915.0,
+    "SBIN": 835.0,
+    "HINDUNILVR": 2410.0,
+    "ITC": 478.0,
+    "LT": 3680.0,
+    "HCLTECH": 1890.0,
+    "BAJFINANCE": 7120.0,
+    "SUNPHARMA": 1810.0,
+    "MARUTI": 11450.0,
+    "KOTAKBANK": 1795.0,
+    "AXISBANK": 1165.0,
+    "M&M": 3040.0,
+    "NTPC": 365.0,
+    "ONGC": 258.0,
+    "TITAN": 3420.0,
+    "ULTRACEMCO": 11520.0,
+    "ADANIPORTS": 1245.0,
+    "POWERGRID": 322.0,
+    "TATAMOTORS": 785.0,
+    "ASIANPAINT": 2440.0,
+    "WIPRO": 305.0,
+    "COALINDIA": 415.0,
+    "BAJAJ-AUTO": 9050.0,
+    "JSWSTEEL": 965.0,
+    "TATASTEEL": 148.0,
+    "ADANIENT": 2510.0,
+    "NESTLEIND": 2245.0,
+    "TRENT": 6850.0,
+    "BEL": 308.0,
+    "HAL": 4380.0,
+    "GRASIM": 2615.0,
+    "HINDALCO": 645.0,
+    "TECHM": 1735.0,
+    "CIPLA": 1485.0,
+    "DRREDDY": 1275.0,
+    "EICHERMOT": 4890.0,
+    "BPCL": 298.0,
+    "IOC": 142.0,
+    "INDIGO": 4350.0,
+    "DLF": 855.0,
+    "GODREJPROP": 2840.0,
+    "SHRIRAMFIN": 3020.0,
+    "TATAPOWER": 412.0,
+    "BANKBARODA": 248.0,
+    "PIDILITIND": 3050.0,
+    "^NSEI": 24350.0,
+}
+
+YF_INTERVAL_MAP = {
+    "1m": ("1m", "5d"),
+    "5m": ("5m", "15d"),
+    "15m": ("15m", "30d"),
+    "1h": ("60m", "60d"),
+    "4h": ("60m", "120d"),
+    "1d": ("1d", "1y"),
+}
+
+
+def normalize_nse_symbol(symbol: str) -> str:
+    sym = symbol.strip().upper()
+    if sym.endswith(".NS") or sym.endswith(".BO"):
+        return sym[:-3]
+    return sym
+
+
+def to_yahoo_ticker(symbol: str, exchange: str = "NS") -> str:
+    sym = symbol.strip().upper()
+    if sym.startswith("^") or sym.endswith(".NS") or sym.endswith(".BO"):
+        return sym
+    return f"{sym}.{exchange}"
+
+
+class EquityFeedManager:
+    """Provides OHLCV DataFrames for NSE/BSE stocks matching DataFeedManager's schema."""
+
+    def __init__(self, allow_live: bool = True):
+        self.allow_live = allow_live
+        self.candle_cache: Dict[str, pd.DataFrame] = {}
+        self.live_prices: Dict[str, float] = dict(NSE_SEED_PRICES)
+        self.is_synthetic_mode = not allow_live
+        self._live_fail_count = 0
+
+    def generate_synthetic_history(
+        self,
+        symbol: str,
+        timeframe: str = "1d",
+        count: int = 160,
+        seed: Optional[int] = None,
+    ) -> pd.DataFrame:
+        clean_sym = normalize_nse_symbol(symbol)
+        base_price = NSE_SEED_PRICES.get(clean_sym, 1000.0)
+        tf_secs = TIMEFRAME_SECONDS.get(timeframe, 86400)
+        now_ts = int(time.time())
+        start_ts = ((now_ts - count * tf_secs) // tf_secs) * tf_secs
+
+        if seed is None:
+            seed = int(hashlib.md5(f"{clean_sym}:{timeframe}".encode()).hexdigest()[:8], 16)
+        rng = random.Random(seed)
+
+        curr_price = base_price * (1.0 + rng.uniform(-0.03, 0.03))
+        vol_scale = 0.014 if timeframe == "1d" else 0.0045
+        rows = []
+
+        for i in range(count):
+            candle_ts = start_ts + (i * tf_secs)
+            drift = math.sin(i / 14.0) * 0.0018
+            pct = rng.gauss(drift, vol_scale)
+            open_p = curr_price
+            close_p = max(1.0, open_p * (1.0 + pct))
+            high_p = max(open_p, close_p) * (1.0 + abs(rng.gauss(0, vol_scale * 0.6)))
+            low_p = min(open_p, close_p) * (1.0 - abs(rng.gauss(0, vol_scale * 0.6)))
+            volume = rng.uniform(150_000, 1_800_000) * (1000.0 / max(base_price, 50.0))
+            if rng.random() < 0.08:
+                volume *= rng.uniform(2.0, 3.5)
+
+            rows.append(
+                {
+                    "timestamp": candle_ts * 1000,
+                    "open": round(open_p, 2),
+                    "high": round(high_p, 2),
+                    "low": round(low_p, 2),
+                    "close": round(close_p, 2),
+                    "volume": round(volume, 2),
+                }
+            )
+            curr_price = close_p
+
+        self.live_prices[clean_sym] = round(curr_price, 2)
+        return pd.DataFrame(rows)
+
+    def _fetch_yfinance_sync(self, symbol: str, timeframe: str, limit: int) -> Optional[pd.DataFrame]:
+        try:
+            import yfinance as yf
+
+            yf_ticker = to_yahoo_ticker(symbol)
+            interval, period = YF_INTERVAL_MAP.get(timeframe, ("1d", "1y"))
+            if timeframe == "1d" and limit > 250:
+                period = "2y"
+            ticker = yf.Ticker(yf_ticker)
+            hist = ticker.history(period=period, interval=interval, auto_adjust=False, timeout=6)
+            if hist is None or hist.empty or len(hist) < 20:
+                return None
+
+            if timeframe == "4h":
+                hist = hist.resample("4h").agg(
+                    {"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"}
+                ).dropna()
+
+            hist = hist.tail(limit).reset_index()
+            ts_col = "Datetime" if "Datetime" in hist.columns else "Date"
+            rows = []
+            for _, r in hist.iterrows():
+                ts_val = pd.Timestamp(r[ts_col])
+                if ts_val.tzinfo is None:
+                    ts_val = ts_val.tz_localize("Asia/Kolkata")
+                rows.append(
+                    {
+                        "timestamp": int(ts_val.timestamp() * 1000),
+                        "open": round(float(r["Open"]), 2),
+                        "high": round(float(r["High"]), 2),
+                        "low": round(float(r["Low"]), 2),
+                        "close": round(float(r["Close"]), 2),
+                        "volume": round(float(r["Volume"]), 2),
+                    }
+                )
+            return pd.DataFrame(rows)
+        except Exception:
+            return None
+
+    async def get_candles(self, symbol: str, timeframe: str = "1d", limit: int = 160) -> pd.DataFrame:
+        clean_sym = normalize_nse_symbol(symbol)
+        cache_key = f"{clean_sym}:{timeframe}:{limit}"
+
+        if cache_key in self.candle_cache:
+            return self.candle_cache[cache_key]
+
+        if self.allow_live and not self.is_synthetic_mode:
+            df = await asyncio.to_thread(self._fetch_yfinance_sync, clean_sym, timeframe, limit)
+            if df is not None and len(df) >= 20:
+                self._live_fail_count = 0
+                self.candle_cache[cache_key] = df
+                self.live_prices[clean_sym] = float(df.iloc[-1]["close"])
+                return df
+            self._live_fail_count += 1
+            if self._live_fail_count >= 2:
+                self.is_synthetic_mode = True
+
+        df = self.generate_synthetic_history(clean_sym, timeframe=timeframe, count=limit)
+        self.candle_cache[cache_key] = df
+        return df
+
+    def clear_cache(self) -> None:
+        self.candle_cache.clear()

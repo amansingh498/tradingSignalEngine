@@ -40,6 +40,19 @@ class DataFeedManager:
         self.candle_cache: Dict[str, pd.DataFrame] = {}
         self.live_prices: Dict[str, float] = dict(WATCHLIST_DEFAULTS)
         self.is_synthetic_mode = False
+        self._equity_feed = None
+
+    def _get_equity_feed(self):
+        if self._equity_feed is None:
+            from intel.equity_feed import EquityFeedManager
+            self._equity_feed = EquityFeedManager(allow_live=True)
+        return self._equity_feed
+
+    @staticmethod
+    def is_equity_symbol(symbol: str) -> bool:
+        """Crypto symbols use QUOTE/BASE format (e.g. BTC/USDT); NSE equities do not."""
+        sym = symbol.strip().upper()
+        return "/" not in sym
 
     def _init_exchange(self):
         try:
@@ -101,7 +114,14 @@ class DataFeedManager:
         return pd.DataFrame(rows)
 
     async def get_candles(self, symbol: str, timeframe: str = "15m", limit: int = 150) -> pd.DataFrame:
-        """Fetches candles from exchange, or falls back seamlessly to realistic synthetic data."""
+        """Fetches candles from exchange (crypto) or NSE equity feed, with synthetic fallback."""
+        if self.is_equity_symbol(symbol):
+            eq_feed = self._get_equity_feed()
+            df = await eq_feed.get_candles(symbol, timeframe=timeframe, limit=limit)
+            if len(df) > 0:
+                self.live_prices[symbol.strip().upper()] = float(df.iloc[-1]["close"])
+            return df
+
         cache_key = f"{symbol}:{timeframe}"
         
         # If exchange is configured and not flagged as offline, attempt live fetch

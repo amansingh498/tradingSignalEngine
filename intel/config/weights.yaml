@@ -1,0 +1,83 @@
+# Deterministic Factor Group Weights & Model Parameters
+version: "1.0.0"
+
+# Group saturation constants (G_g,h = 100 * tanh(sum(impact) / K_g))
+group_saturation_k:
+  CE: 60.0
+  FU: 60.0
+  FL: 60.0
+  SP: 60.0
+  MI: 60.0
+  GL: 60.0
+  SE: 60.0
+  TE: 60.0
+
+# Default group weights per horizon (each horizon column sums to 1.0)
+horizon_weights:
+  "1D":
+    CE: 0.30
+    FU: 0.05
+    FL: 0.10
+    SP: 0.10
+    MI: 0.05
+    GL: 0.12
+    SE: 0.08
+    TE: 0.20
+  "1W":
+    CE: 0.22
+    FU: 0.10
+    FL: 0.12
+    SP: 0.14
+    MI: 0.10
+    GL: 0.10
+    SE: 0.05
+    TE: 0.17
+  "2W":
+    CE: 0.15
+    FU: 0.15
+    FL: 0.12
+    SP: 0.16
+    MI: 0.14
+    GL: 0.10
+    SE: 0.03
+    TE: 0.15
+
+# Fundamentals (FU) sub-weights (sum to 1.0) & horizon scaling
+fundamentals:
+  sub_weights:
+    earnings_momentum: 0.35
+    margin_trend: 0.15
+    balance_sheet: 0.15
+    cash_flow: 0.10
+    valuation: 0.15
+    estimate_revisions: 0.10
+  horizon_scale:
+    "1D": 0.30
+    "1W": 0.60
+    "2W": 1.00
+
+# Ownership & Flows (FL) sub-weights (sum to 1.0)
+flows:
+  sub_weights:
+    delivery_oi_quadrant: 0.50
+    pcr_signal: 0.25
+    fii_dii_flow: 0.25
+
+# Sentiment (SE) bounds & parameters
+sentiment:
+  max_abs_score: 50.0
+  lookback_hours: 24
+
+# Macro & Global (MI / GL) transmission parameters
+macro_transmission:
+  impact_scale: 25.0
+  z_clamp: 3.0
+  lookback_sessions: 60
+  overnight_horizon_mult:
+    "1D": 1.0
+    "1W": 0.5
+    "2W": 0.2
+  default_horizon_mult:
+    "1D": 0.8
+    "1W": 1.0
+    "2W": 0.9
