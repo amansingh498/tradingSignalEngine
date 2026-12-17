@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Aslan Trading Signal Engine | Institutional Confluence Terminal</title>
+  <title>Aslan Trading Signal Engine | Institutional Confluence &amp; Stock Intel</title>
   <link rel="stylesheet" href="/static/css/styles.css">
 </head>
 <body>
@@ -14,13 +14,15 @@
       <div class="logo-badge">⚡</div>
       <div>
         <h1 class="brand-title">ASLAN SIGNAL ENGINE</h1>
-        <div class="brand-sub">Multi-Indicator Confluence Terminal</div>
+        <div class="brand-sub">Confluence + NSE Stock Intelligence</div>
       </div>
     </div>
 
     <!-- Navigation Tabs -->
     <div class="nav-tabs">
       <button class="nav-tab-btn active" data-tab="liveTerminalTab">Live Terminal</button>
+      <button class="nav-tab-btn" data-tab="stockIntelTab">Stock Intel (NSE)</button>
+      <button class="nav-tab-btn" data-tab="macroHealthTab">Macro &amp; Sources</button>
       <button class="nav-tab-btn" data-tab="backtestTab">Backtesting Lab</button>
     </div>
 
@@ -31,11 +33,11 @@
         <span id="wsStatusText">Connecting...</span>
       </div>
       <button class="btn-icon" id="audioToggleBtn" title="Toggle audio alerts">🔊 Sound On</button>
-      <button class="btn-icon" id="openConfigBtn" title="Strategy Tuning">⚙️ Strategy Rules</button>
+      <button class="btn-icon" id="openConfigBtn" title="Strategy &amp; Intel Tuning">⚙️ Strategy Rules</button>
     </div>
   </header>
 
-  <!-- Watchlist Ticker Bar -->
+  <!-- Watchlist Ticker Bar (Crypto + NSE Horizon Chips) -->
   <div class="watchlist-bar" id="watchlistBar">
     <!-- Populated dynamically via JS -->
   </div>
@@ -183,7 +185,134 @@
       </div>
     </div>
 
-    <!-- TAB 2: Strategy Backtesting Lab -->
+    <!-- TAB 2: Stock Intel (NSE) -->
+    <div class="tab-content" id="stockIntelTab">
+      <!-- Stock Selector Bar -->
+      <div class="glass-panel intel-topbar">
+        <div class="intel-stock-meta">
+          <div class="input-field-group">
+            <label for="intelSymbolSelect">NSE Stock</label>
+            <select id="intelSymbolSelect" class="styled-select"></select>
+          </div>
+          <div>
+            <div class="intel-company-name" id="intelCompanyName">Reliance Industries Ltd</div>
+            <div class="intel-company-sub" id="intelCompanyMeta">Sector: Upstream oil/gas · Config: —</div>
+          </div>
+        </div>
+
+        <div class="intel-topbar-actions">
+          <div class="horizon-toggle-group" id="explainHorizonGroup">
+            <button class="tf-btn active" data-intel-h="1D">Explain 1D</button>
+            <button class="tf-btn" data-intel-h="1W">Explain 1W</button>
+            <button class="tf-btn" data-intel-h="2W">Explain 2W</button>
+          </div>
+          <button class="btn-primary" id="refreshIntelBtn">Refresh Scorecards</button>
+        </div>
+      </div>
+
+      <!-- 3 Horizon Scorecard Cards (1D, 1W, 2W) -->
+      <div class="intel-horizons-grid" id="intelHorizonsGrid">
+        <!-- Populated dynamically -->
+      </div>
+
+      <!-- Upcoming 14-Day Calendar Strip -->
+      <div class="glass-panel intel-section-card">
+        <div class="section-header-row">
+          <h3>Upcoming 14-Day Calendar Strip</h3>
+          <span class="section-sub">Stock, Sector &amp; Market Catalysts</span>
+        </div>
+        <div class="upcoming-strip" id="intelUpcomingStrip"></div>
+      </div>
+
+      <!-- Why Waterfall + Event Timeline Grid -->
+      <div class="intel-two-col">
+        <!-- Left: Why Waterfall & Formula Terms -->
+        <div class="glass-panel intel-section-card">
+          <div class="section-header-row">
+            <h3>Why Waterfall (<span id="explainHorizonLabel">1D</span>)</h3>
+            <span class="section-sub" id="explainSummarySub">Group Contributions &amp; Top Drivers</span>
+          </div>
+          <div class="waterfall-bars" id="intelWaterfallBars"></div>
+          <h4 class="sub-heading">Top Contributing Events (Formula Audit)</h4>
+          <div class="contrib-list" id="intelContribList"></div>
+        </div>
+
+        <!-- Right: Chronological Event Timeline & Quick Filing Ingest -->
+        <div class="glass-panel intel-section-card">
+          <div class="section-header-row">
+            <h3>Event Timeline</h3>
+            <span class="section-sub">Tier Badges · Rumour &amp; Priced-In %</span>
+          </div>
+          <div class="timeline-list" id="intelTimelineList"></div>
+
+          <div class="ingest-box">
+            <h4 class="sub-heading">Test / Ingest Filing or Statement</h4>
+            <div class="ingest-form-row">
+              <select id="ingestSourceSelect" class="styled-select">
+                <option value="nse_corp_ann">NSE Corp Ann (T1)</option>
+                <option value="bse_ann">BSE Ann (T1)</option>
+                <option value="pib">PIB Release (T1)</option>
+                <option value="moneycontrol">Moneycontrol (T2)</option>
+                <option value="x_accounts">Official X (T2)</option>
+              </select>
+              <input type="text" id="ingestTitleInput" class="styled-input" style="flex:1;" placeholder="e.g. Q3 PAT beats estimates by 18%, EBITDA beats by 12%">
+              <button class="btn-primary" id="ingestSubmitBtn">Ingest &amp; Score</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 3: Macro, Sectors & Sources Health -->
+    <div class="tab-content" id="macroHealthTab">
+      <!-- Macro Board -->
+      <div class="glass-panel intel-section-card" style="margin-bottom:16px;">
+        <div class="section-header-row">
+          <h3>Global &amp; India Macro Transmission Board</h3>
+          <span class="section-sub">1D / 5D Z-Scores &amp; Sector Transmission Arrows</span>
+        </div>
+        <div class="macro-grid" id="macroBoardGrid"></div>
+      </div>
+
+      <div class="intel-two-col">
+        <!-- Sector Heatmap -->
+        <div class="glass-panel intel-section-card">
+          <div class="section-header-row">
+            <h3>NSE Sector Heatmap (1D)</h3>
+            <span class="section-sub">Click a sector to inspect constituents</span>
+          </div>
+          <div class="sector-heatmap-grid" id="sectorHeatmapGrid"></div>
+          <div id="sectorDetailBox" class="sector-detail-box"></div>
+        </div>
+
+        <!-- Sources Health + Live Feed -->
+        <div class="glass-panel intel-section-card">
+          <div class="section-header-row">
+            <h3>Source Adapters Health</h3>
+            <span class="section-sub">Circuit Breakers, Tiers &amp; Lag</span>
+          </div>
+          <div class="trades-table-card" style="padding:0;">
+            <table class="trades-table">
+              <thead>
+                <tr>
+                  <th>Source</th>
+                  <th>Tier</th>
+                  <th>Status</th>
+                  <th>Fails</th>
+                  <th>Last OK</th>
+                </tr>
+              </thead>
+              <tbody id="sourcesHealthBody"></tbody>
+            </table>
+          </div>
+
+          <h4 class="sub-heading" style="margin-top:16px;">Live Watchlist Event Feed</h4>
+          <div class="timeline-list" id="globalFeedList" style="max-height:240px;"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 4: Strategy Backtesting Lab -->
     <div class="tab-content" id="backtestTab">
       
       <!-- Backtest Configuration Bar -->
@@ -195,8 +324,10 @@
             <option value="ETH/USDT">ETH/USDT</option>
             <option value="SOL/USDT">SOL/USDT</option>
             <option value="BNB/USDT">BNB/USDT</option>
-            <option value="XRP/USDT">XRP/USDT</option>
-            <option value="DOGE/USDT">DOGE/USDT</option>
+            <option value="RELIANCE">RELIANCE (NSE)</option>
+            <option value="TCS">TCS (NSE)</option>
+            <option value="HDFCBANK">HDFCBANK (NSE)</option>
+            <option value="ONGC">ONGC (NSE)</option>
           </select>
         </div>
 
@@ -212,7 +343,7 @@
         </div>
 
         <div class="input-field-group">
-          <label for="btCapital">Initial Capital ($)</label>
+          <label for="btCapital">Initial Capital ($ / ₹)</label>
           <input type="number" id="btCapital" class="styled-input" value="10000" step="500">
         </div>
 
@@ -226,7 +357,8 @@
           <input type="number" id="btCandles" class="styled-input" value="250" step="50" min="80" max="1000">
         </div>
 
-        <button class="btn-primary" id="runBtBtn">Run Backtest</button>
+        <button class="btn-primary" id="runBtBtn">Run Technical Backtest</button>
+        <button class="btn-icon" id="runIntelBtBtn" style="padding:9px 16px;">📊 Run Intel Calibration &amp; IC</button>
       </div>
 
       <!-- Performance KPI Cards -->
@@ -259,6 +391,15 @@
         <div id="equityChartViewport" style="flex:1; width:100%; border-radius:8px; overflow:hidden;"></div>
       </div>
 
+      <!-- Intel Calibration Report Box -->
+      <div class="glass-panel intel-section-card" id="intelCalibrationCard" style="margin-bottom:16px; display:none;">
+        <div class="section-header-row">
+          <h3>Stock Intel Calibration Report (Zero-Look-Ahead Replay)</h3>
+          <span class="section-sub" id="intelBtConfigHash"></span>
+        </div>
+        <div id="intelCalibrationBody"></div>
+      </div>
+
       <!-- Executed Trades Log -->
       <div class="glass-panel trades-table-card">
         <h3 style="font-size:0.82rem; text-transform:uppercase; letter-spacing:0.08em; color:var(--text-muted); font-weight:700; margin-bottom:14px;">Simulated Trade Execution History</h3>
@@ -284,14 +425,19 @@
 
   </main>
 
-  <!-- Strategy Tuning Modal -->
+  <footer class="disclaimer-footer">
+    Quantitative signal intelligence for research &amp; informational purposes only. Not investment advice.
+  </footer>
+
+  <!-- Strategy & Intel Tuning Modal -->
   <div class="modal-overlay" id="configModal">
     <div class="glass-panel modal-card">
       <div class="modal-header">
-        <h3 style="font-size:1.1rem; font-weight:700;">Confluence Weightings & Risk Parameters</h3>
+        <h3 style="font-size:1.1rem; font-weight:700;">Strategy &amp; Intel Weightings</h3>
         <button class="btn-icon" id="closeConfigBtn">✕</button>
       </div>
 
+      <h4 class="sub-heading">Technical Confluence Rules</h4>
       <div class="config-sliders">
         <div class="slider-row">
           <div class="slider-label-row">
@@ -342,8 +488,19 @@
         </div>
       </div>
 
+      <h4 class="sub-heading" style="margin-top:20px;">Intel Factor Group Weights (Auto-normalized)</h4>
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+        <span style="font-size:0.75rem; color:var(--text-muted);">Horizon</span>
+        <select id="intelWeightHorizonSelect" class="styled-select" style="min-width:90px; padding:4px 8px;">
+          <option value="1D">1D</option>
+          <option value="1W">1W</option>
+          <option value="2W">2W</option>
+        </select>
+      </div>
+      <div class="config-sliders" id="intelWeightSliders"></div>
+
       <div style="margin-top:24px; display:flex; justify-content:flex-end; gap:12px;">
-        <button class="btn-primary" id="saveConfigBtn" style="width:100%;">Save & Apply Live Rules</button>
+        <button class="btn-primary" id="saveConfigBtn" style="width:100%;">Save &amp; Apply Live Rules + Intel Config</button>
       </div>
     </div>
   </div>
