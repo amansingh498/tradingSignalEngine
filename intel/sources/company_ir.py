@@ -1,17 +1,22 @@
 """
 Company Investor Relations & Concall Transcript / Filing PDF Adapter (T1).
 Triggered on-demand when an exchange filing links a PDF or IR release.
-Uses pdfplumber for PDF text extraction and BeautifulSoup for HTML pages.
+Enforces strict file-size, page-count, and subprocess timeout limits.
 """
 from __future__ import annotations
 
+import asyncio
 import io
+import os
+import sys
+import tempfile
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from bs4 import BeautifulSoup
 
 from intel.models import RawDocument
+from intel.settings import get_settings
 from intel.sources.base import SourceAdapter
 
 
@@ -28,6 +33,60 @@ def extract_text_from_pdf_bytes(pdf_bytes: bytes, max_pages: int = 12) -> str:
         return "\n".join(chunks).strip()
     except Exception:
         return ""
+
+
+async def extract_text_isolated(
+    pdf_bytes: bytes,
+    max_pages: Optional[int] = None,
+    max_bytes: Optional[int] = None,
+    timeout_seconds: Optional[int] = None,
+) -> str:
+    """Extracts PDF text in a separate subprocess with strict byte, page, and timeout caps."""
+    settings = get_settings()
+    byte_cap = max_bytes if max_bytes is not None else settings.pdf_max_bytes
+    page_cap = max_pages if max_pages is not None else settings.pdf_max_pages
+    timeout_cap = timeout_seconds if timeout_seconds is not None else settings.pdf_timeout_seconds
+
+    if not pdf_bytes:
+        return ""
+    if len(pdf_bytes) > byte_cap:
+        raise ValueError(f"PDF exceeds max allowed size ({len(pdf_bytes)} > {byte_cap} bytes)")
+
+    tmp_path = ""
+    proc: Optional[asyncio.subprocess.Process] = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
+            tf.write(pdf_bytes)
+            tmp_path = tf.name
+
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-m",
+            "intel.sources.pdf_worker",
+            tmp_path,
+            str(page_cap),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=float(timeout_cap))
+        if proc.returncode != 0:
+            err_msg = stderr.decode("utf-8", errors="ignore").strip()
+            raise RuntimeError(f"PDF worker exited {proc.returncode}: {err_msg}")
+        return stdout.decode("utf-8", errors="ignore").strip()
+    except asyncio.TimeoutError:
+        if proc and proc.returncode is None:
+            try:
+                proc.kill()
+                await proc.wait()
+            except Exception:
+                pass
+        raise TimeoutError(f"PDF extraction timed out after {timeout_cap}s")
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except Exception:
+                pass
 
 
 def strip_html(html: str) -> str:
@@ -56,13 +115,18 @@ class CompanyIrAdapter(SourceAdapter):
     ) -> Optional[RawDocument]:
         if not self.enabled or not url or self.is_circuit_open():
             return None
+        settings = get_settings()
         try:
             resp = await self.http_get(url)
             if resp is None:
                 return None
+            content_len = int(resp.headers.get("content-length") or len(resp.content))
+            if content_len > settings.pdf_max_bytes or len(resp.content) > settings.pdf_max_bytes:
+                raise ValueError(f"IR document exceeds PDF_MAX_BYTES ({settings.pdf_max_bytes})")
+
             content_type = resp.headers.get("content-type", "").lower()
             if "pdf" in content_type or url.lower().endswith(".pdf"):
-                body = extract_text_from_pdf_bytes(resp.content)
+                body = await extract_text_isolated(resp.content)
             else:
                 body = strip_html(resp.text)[:4000]
             now = datetime.now(timezone.utc)

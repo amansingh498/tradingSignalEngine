@@ -14,7 +14,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from sqlalchemy import select
 
 from intel.config_loader import IntelConfigBundle
-from intel.db import EventRow, IntelDatabase, RawDocumentRow, SourceRow, CalendarEventRow, MacroZScoreRow, FlowSnapshotRow
+from intel.db import EventRow, IntelDatabase, RawDocumentRow, SourceRow, SourceCursorRow, CalendarEventRow, MacroZScoreRow, FlowSnapshotRow
 from intel.models import CalendarEvent, Event, MacroZScore, RawDocument, Scorecard
 from intel.pipeline.classify_rules import classify_document_rules
 from intel.pipeline.dedupe import DocumentDeduplicator
@@ -276,6 +276,18 @@ class IntelPipelineCoordinator:
             await self.sync_calendar_baseline()
             return 0
 
+        if isinstance(adapter, XAccountsAdapter):
+            async with self.db.session_factory() as session:
+                cur_row = await session.get(SourceCursorRow, source_id)
+                if cur_row:
+                    adapter.load_cursor_state(
+                        since_id=cur_row.since_id,
+                        daily_reads=cur_row.daily_reads,
+                        daily_reset_date=cur_row.daily_reset_date,
+                        monthly_spend_usd=cur_row.monthly_spend_usd,
+                        month_key=cur_row.month_key,
+                    )
+
         docs = await adapter.fetch()
         async with self.db.session_factory() as session:
             src_row = await session.get(SourceRow, source_id)
@@ -284,6 +296,29 @@ class IntelPipelineCoordinator:
                 src_row.last_error = adapter.last_error
                 src_row.fail_count = adapter.fail_count
                 src_row.avg_lag_seconds = adapter.avg_lag_seconds
+
+            if isinstance(adapter, XAccountsAdapter):
+                cur_row = await session.get(SourceCursorRow, source_id)
+                now_ts = datetime.now(timezone.utc)
+                if cur_row:
+                    cur_row.since_id = adapter.since_id
+                    cur_row.daily_reads = adapter.daily_reads
+                    cur_row.daily_reset_date = adapter.daily_reset_date
+                    cur_row.monthly_spend_usd = adapter.monthly_spend_usd
+                    cur_row.month_key = adapter.month_key
+                    cur_row.updated_at = now_ts
+                else:
+                    session.add(
+                        SourceCursorRow(
+                            source_id=source_id,
+                            since_id=adapter.since_id,
+                            daily_reads=adapter.daily_reads,
+                            daily_reset_date=adapter.daily_reset_date,
+                            monthly_spend_usd=adapter.monthly_spend_usd,
+                            month_key=adapter.month_key,
+                            updated_at=now_ts,
+                        )
+                    )
 
             if isinstance(adapter, NseMarketDataAdapter):
                 for cev in adapter.latest_board_meetings:
