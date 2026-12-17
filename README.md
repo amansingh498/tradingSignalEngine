@@ -96,8 +96,8 @@ http://127.0.0.1:8000
 | Method | Endpoint | Description |
 |---|---|---|
 | `GET` | `/` | Web Trading Terminal Dashboard |
-| `GET` | `/api/markets` | Crypto watchlist symbols with prices, 24h % change, and latest verdict |
-| `GET` | `/api/candles?symbol=BTC/USDT&timeframe=15m` | Historical OHLCV candles (crypto or NSE equities), indicators, and signal |
+| `GET` | `/api/markets?market=nse` | Watched symbols (`nse` default, `crypto`, or `all`) with prices, % change & Intel verdicts |
+| `GET` | `/api/candles?symbol=RELIANCE&timeframe=1d` | Historical OHLCV candles, indicators, technical signal & NSE Intel scorecards |
 | `GET` | `/api/signals/latest` | Latest technical confluence signals |
 | `POST` | `/api/backtest` | Run historical technical strategy backtest |
 | `GET` / `POST` | `/api/strategy/config` | Read or live-update technical confluence weights |

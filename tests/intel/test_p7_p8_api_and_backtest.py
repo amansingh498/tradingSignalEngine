@@ -149,18 +149,38 @@ def test_main_app_mounts_intel_and_serves_ui(tmp_path: Path, monkeypatch):
     import main
 
     main.data_feed.is_synthetic_mode = True
+    main.data_feed._get_equity_feed().allow_live = False
+    main.data_feed._get_equity_feed().is_synthetic_mode = True
     with TestClient(main.app) as client:
         r_root = client.get("/")
         assert r_root.status_code == 200
         assert "Stock Intel (NSE)" in r_root.text
+        assert "NSE Stock Intel Signal" in r_root.text
 
+        # Default /api/markets returns Indian NSE equities with Intel horizon chips
         r_markets = client.get("/api/markets")
         assert r_markets.status_code == 200
-        assert len(r_markets.json()["markets"]) >= 6
+        m_data = r_markets.json()
+        assert m_data["market"] == "nse"
+        assert len(m_data["markets"]) == 12
+        assert m_data["markets"][0]["market"] == "NSE"
+        assert "1D" in m_data["markets"][0]["horizons"]
+
+        r_crypto = client.get("/api/markets?market=crypto")
+        assert r_crypto.status_code == 200
+        assert len(r_crypto.json()["markets"]) == 6
+        assert r_crypto.json()["markets"][0]["market"] == "CRYPTO"
+
+        r_all = client.get("/api/markets?market=all")
+        assert r_all.status_code == 200
+        assert len(r_all.json()["markets"]) == 18
 
         r_eq = client.get("/api/candles?symbol=RELIANCE&timeframe=1d&limit=60")
         assert r_eq.status_code == 200
-        assert len(r_eq.json()["candles"]) == 60
+        eq_json = r_eq.json()
+        assert eq_json["market"] == "NSE"
+        assert len(eq_json["candles"]) == 60
+        assert "1D" in eq_json["intel_scorecards"]
 
         r_ih = client.get("/api/intel/health")
         assert r_ih.status_code == 200
