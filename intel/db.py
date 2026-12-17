@@ -33,16 +33,14 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from intel.config_loader import IntelConfigBundle
+from intel.settings import get_settings
 
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parent / "intel.db"
 
 
 def get_database_url() -> str:
-    env_url = os.environ.get("INTEL_DATABASE_URL", "").strip()
-    if env_url:
-        return env_url
-    return f"sqlite+aiosqlite:///{DEFAULT_DB_PATH.as_posix()}"
+    return get_settings().database_url
 
 
 class Base(DeclarativeBase):
@@ -264,6 +262,18 @@ class ConfigVersionRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class SourceCursorRow(Base):
+    __tablename__ = "source_cursors"
+
+    source_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    since_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    daily_reads: Mapped[int] = mapped_column(Integer, default=0)
+    daily_reset_date: Mapped[str] = mapped_column(String(16), default="")
+    monthly_spend_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    month_key: Mapped[str] = mapped_column(String(16), default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class BacktestRunRow(Base):
     __tablename__ = "backtest_runs"
 
@@ -442,3 +452,22 @@ class IntelDatabase:
                     )
                 )
                 await session.commit()
+
+    async def ping(self) -> bool:
+        from sqlalchemy import text
+
+        async with self.session_factory() as session:
+            await session.execute(text("SELECT 1"))
+        return True
+
+    async def load_latest_config_snapshot(self, config: IntelConfigBundle) -> Optional[str]:
+        from sqlalchemy import desc
+
+        async with self.session_factory() as session:
+            res = await session.execute(
+                select(ConfigVersionRow).order_by(desc(ConfigVersionRow.created_at)).limit(1)
+            )
+            row = res.scalar_one_or_none()
+        if not row:
+            return None
+        return config.apply_snapshot_json(row.yaml_blob)
