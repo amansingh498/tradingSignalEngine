@@ -1,0 +1,31 @@
+# Single-service + managed PostgreSQL Render Blueprint
+# For multi-worker horizontal scaling (API + streamer + scheduler + Redis), use docker-compose.yml.
+services:
+  - type: web
+    name: aslan-signal-engine
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /readyz
+    envVars:
+      - key: ENV
+        value: prod
+      - key: LOG_FORMAT
+        value: json
+      - key: ALLOW_SYNTHETIC_FALLBACK
+        value: "false"
+      - key: WORKER_MODE
+        value: all
+      - key: RUN_MIGRATIONS
+        value: "true"
+      - key: ADMIN_API_KEY
+        generateValue: true
+      - key: INTEL_DATABASE_URL
+        fromDatabase:
+          name: aslan-postgres
+          property: connectionString
+
+databases:
+  - name: aslan-postgres
+    databaseName: aslan_intel
+    user: aslan
+    plan: basic-256mb

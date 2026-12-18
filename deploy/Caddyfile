@@ -1,0 +1,19 @@
+# Production HTTPS Reverse Proxy (Caddy 2)
+# Replace signal.example.com with your real domain before deploying on a VPS.
+# Caddy automatically provisions Let's Encrypt TLS certificates and upgrades /ws WebSockets.
+
+signal.example.com {
+    encode gzip zstd
+
+    header {
+        X-Content-Type-Options nosniff
+        X-Frame-Options DENY
+        Referrer-Policy strict-origin-when-cross-origin
+        -Server
+    }
+
+    reverse_proxy 127.0.0.1:8000 {
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+}
