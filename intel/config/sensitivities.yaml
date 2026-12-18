@@ -309,7 +309,7 @@ company_overrides:
   INFY:
     nasdaq: 0.65
     usdinr: 0.55
-  TATAMOTORS:
+  TMPV:
     brent: -0.25
     metals: -0.2
     sp500: 0.25
