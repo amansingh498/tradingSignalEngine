@@ -50,6 +50,20 @@ class AppSettings(BaseModel):
         return self.env.strip().lower() in ("prod", "production")
 
 
+def normalize_database_url(raw_url: str) -> str:
+    """Normalizes Postgres URLs from PaaS providers (postgres://, sslmode=) for asyncpg."""
+    url = raw_url.strip()
+    if not url:
+        return f"sqlite+aiosqlite:///{DEFAULT_SQLITE_PATH.as_posix()}"
+    if url.startswith("postgres://"):
+        url = "postgresql+asyncpg://" + url[len("postgres://") :]
+    elif url.startswith("postgresql://"):
+        url = "postgresql+asyncpg://" + url[len("postgresql://") :]
+    if "postgresql+asyncpg://" in url and "sslmode=" in url:
+        url = url.replace("sslmode=", "ssl=")
+    return url
+
+
 def get_settings() -> AppSettings:
     env = os.environ.get("ENV", "dev").strip().lower()
     is_prod = env in ("prod", "production")
@@ -65,9 +79,8 @@ def get_settings() -> AppSettings:
     else:
         cors_origins = [] if is_prod else ["*"]
 
-    db_url = os.environ.get("INTEL_DATABASE_URL", "").strip()
-    if not db_url:
-        db_url = f"sqlite+aiosqlite:///{DEFAULT_SQLITE_PATH.as_posix()}"
+    raw_db = os.environ.get("INTEL_DATABASE_URL", "").strip() or os.environ.get("DATABASE_URL", "").strip()
+    db_url = normalize_database_url(raw_db)
 
     raw_mode = os.environ.get("WORKER_MODE", "all").strip().lower()
     worker_mode = raw_mode if raw_mode in ("all", "api", "streamer", "scheduler") else "all"

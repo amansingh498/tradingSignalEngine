@@ -7,7 +7,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import sys
+import tempfile
+import time
+from pathlib import Path
 from typing import Any, Dict
 
 from engine.confluence import ConfluenceConfig, ConfluenceEngine
@@ -20,6 +24,15 @@ from intel.observability import configure_logging
 from intel.pubsub import RedisEventBus
 
 logger = logging.getLogger("aslan.workers")
+
+HEARTBEAT_PATH = Path(os.environ.get("WORKER_HEARTBEAT_FILE", str(Path(tempfile.gettempdir()) / "aslan_worker_heartbeat")))
+
+
+def _touch_heartbeat(role: str) -> None:
+    try:
+        HEARTBEAT_PATH.write_text(f"{role}:{time.time():.3f}", encoding="utf-8")
+    except Exception:
+        pass
 
 
 async def run_streamer() -> None:
@@ -36,6 +49,7 @@ async def run_streamer() -> None:
     )
     set_intel_runtime(intel_rt)
     await intel_rt.startup(start_scheduler=False, initial_sync=False)
+    _touch_heartbeat("streamer")
     logger.info("Market streamer worker started (NSE + Crypto -> Redis Pub/Sub).")
 
     tick_cycle = 0
@@ -115,6 +129,7 @@ async def run_streamer() -> None:
                     except Exception as exc:
                         logger.warning("Intel refresh error for %s: %s", sym, exc)
 
+            _touch_heartbeat("streamer")
             await asyncio.sleep(2.0)
     finally:
         await intel_rt.shutdown()
@@ -136,13 +151,39 @@ async def run_scheduler() -> None:
     )
     set_intel_runtime(intel_rt)
     await intel_rt.startup(start_scheduler=True, initial_sync=True)
+    _touch_heartbeat("scheduler")
     logger.info("Intel ingestion scheduler worker started.")
     try:
         while True:
+            _touch_heartbeat("scheduler")
             await asyncio.sleep(30.0)
     finally:
         await intel_rt.shutdown()
         await bus.close()
+
+
+async def check_worker_health(max_heartbeat_age_sec: float = 120.0) -> bool:
+    """Checks DB, Redis (if enabled), and worker heartbeat freshness for container HEALTHCHECK."""
+    from intel.db import IntelDatabase
+
+    db = IntelDatabase()
+    bus = RedisEventBus()
+    try:
+        if not await db.ping():
+            return False
+        if bus.enabled and not await bus.ping():
+            return False
+        if HEARTBEAT_PATH.exists():
+            raw = HEARTBEAT_PATH.read_text(encoding="utf-8").strip()
+            ts = float(raw.split(":")[-1])
+            if (time.time() - ts) > max_heartbeat_age_sec:
+                return False
+        return True
+    except Exception:
+        return False
+    finally:
+        await bus.close()
+        await db.close()
 
 
 def main() -> int:
@@ -153,7 +194,10 @@ def main() -> int:
     if role == "scheduler":
         asyncio.run(run_scheduler())
         return 0
-    print("Usage: python workers.py [streamer|scheduler]")
+    if role == "healthcheck":
+        ok = asyncio.run(check_worker_health())
+        return 0 if ok else 1
+    print("Usage: python workers.py [streamer|scheduler|healthcheck]")
     return 1
 
 

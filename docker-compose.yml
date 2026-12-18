@@ -1,24 +1,26 @@
 services:
   postgres:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
-      POSTGRES_USER: aslan
+      POSTGRES_USER: ${POSTGRES_USER:-aslan}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aslan_dev_pass}
-      POSTGRES_DB: aslan_intel
+      POSTGRES_DB: ${POSTGRES_DB:-aslan_intel}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pg_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U aslan -d aslan_intel"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-aslan} -d ${POSTGRES_DB:-aslan_intel}"]
       interval: 5s
       timeout: 5s
       retries: 10
 
   redis:
     image: redis:7-alpine
+    restart: unless-stopped
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -27,10 +29,10 @@ services:
 
   migrate:
     build: .
-    command: alembic upgrade head
+    command: ["python", "-m", "alembic", "upgrade", "head"]
     environment:
       ENV: prod
-      INTEL_DATABASE_URL: postgresql+asyncpg://aslan:${POSTGRES_PASSWORD:-aslan_dev_pass}@postgres:5432/aslan_intel
+      INTEL_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-aslan}:${POSTGRES_PASSWORD:-aslan_dev_pass}@postgres:5432/${POSTGRES_DB:-aslan_intel}
     depends_on:
       postgres:
         condition: service_healthy
@@ -38,52 +40,87 @@ services:
 
   api:
     build: .
-    command: uvicorn main:app --host 0.0.0.0 --port 8000 --workers 2
+    restart: unless-stopped
+    command: ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2", "--proxy-headers", "--forwarded-allow-ips=*"]
     ports:
       - "8000:8000"
     environment:
-      ENV: prod
+      ENV: ${ENV:-prod}
+      LOG_FORMAT: ${LOG_FORMAT:-json}
       WORKER_MODE: api
+      RUN_MIGRATIONS: "false"
       ALLOW_SYNTHETIC_FALLBACK: ${ALLOW_SYNTHETIC_FALLBACK:-false}
-      ADMIN_API_KEY: ${ADMIN_API_KEY:-change-me-in-prod}
+      ADMIN_API_KEY: ${ADMIN_API_KEY:-change-me-before-prod}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8000,http://127.0.0.1:8000}
-      INTEL_DATABASE_URL: postgresql+asyncpg://aslan:${POSTGRES_PASSWORD:-aslan_dev_pass}@postgres:5432/aslan_intel
+      INTEL_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-aslan}:${POSTGRES_PASSWORD:-aslan_dev_pass}@postgres:5432/${POSTGRES_DB:-aslan_intel}
       REDIS_URL: redis://redis:6379/0
       X_BEARER_TOKEN: ${X_BEARER_TOKEN:-}
+      X_DAILY_READ_CAP: ${X_DAILY_READ_CAP:-100}
+      X_MONTHLY_SPEND_CAP_USD: ${X_MONTHLY_SPEND_CAP_USD:-5.0}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
     depends_on:
       migrate:
         condition: service_completed_successfully
       redis:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz')"]
+      interval: 20s
+      timeout: 5s
+      start_period: 25s
+      retries: 3
 
   streamer:
     build: .
-    command: python workers.py streamer
+    restart: unless-stopped
+    command: ["python", "workers.py", "streamer"]
     environment:
-      ENV: prod
+      ENV: ${ENV:-prod}
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+      RUN_MIGRATIONS: "false"
       ALLOW_SYNTHETIC_FALLBACK: ${ALLOW_SYNTHETIC_FALLBACK:-false}
-      INTEL_DATABASE_URL: postgresql+asyncpg://aslan:${POSTGRES_PASSWORD:-aslan_dev_pass}@postgres:5432/aslan_intel
+      INTEL_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-aslan}:${POSTGRES_PASSWORD:-aslan_dev_pass}@postgres:5432/${POSTGRES_DB:-aslan_intel}
       REDIS_URL: redis://redis:6379/0
     depends_on:
       migrate:
         condition: service_completed_successfully
       redis:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "workers.py", "healthcheck"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+      retries: 3
 
   scheduler:
     build: .
-    command: python workers.py scheduler
+    restart: unless-stopped
+    command: ["python", "workers.py", "scheduler"]
     environment:
-      ENV: prod
+      ENV: ${ENV:-prod}
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+      RUN_MIGRATIONS: "false"
       ALLOW_SYNTHETIC_FALLBACK: ${ALLOW_SYNTHETIC_FALLBACK:-false}
-      INTEL_DATABASE_URL: postgresql+asyncpg://aslan:${POSTGRES_PASSWORD:-aslan_dev_pass}@postgres:5432/aslan_intel
+      INTEL_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-aslan}:${POSTGRES_PASSWORD:-aslan_dev_pass}@postgres:5432/${POSTGRES_DB:-aslan_intel}
       REDIS_URL: redis://redis:6379/0
       X_BEARER_TOKEN: ${X_BEARER_TOKEN:-}
+      X_DAILY_READ_CAP: ${X_DAILY_READ_CAP:-100}
+      X_MONTHLY_SPEND_CAP_USD: ${X_MONTHLY_SPEND_CAP_USD:-5.0}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
     depends_on:
       migrate:
         condition: service_completed_successfully
       redis:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "workers.py", "healthcheck"]
+      interval: 30s
+      timeout: 10s
+      start_period: 35s
+      retries: 3
 
 volumes:
   pg_data:
