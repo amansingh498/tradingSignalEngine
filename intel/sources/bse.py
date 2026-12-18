@@ -4,12 +4,14 @@ Used for cross-checking NSE filings and covering BSE-only scrip announcements.
 """
 from __future__ import annotations
 
+import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from intel.models import RawDocument
 from intel.sessions import IST, ensure_utc
 from intel.sources.base import SourceAdapter
+from intel.sources.moneycontrol import _parse_rss_feed
 
 
 def _parse_bse_dt(dt_str: str) -> datetime:
@@ -38,6 +40,7 @@ class BseAnnouncementsAdapter(SourceAdapter):
     """Fetches BSE India corporate announcements API / JSON fixtures."""
 
     API_URL = "https://api.bseindia.com/BseIndiaAPI/api/AnnSubCategoryGetData/w?strCat=-1&strPrevDate=&strScrip=&strSearch=P&strToDate=&strType=C"
+    RSS_NOTICES_URL = "https://www.bseindia.com/data/xml/notices.xml"
     PDF_BASE = "https://www.bseindia.com/xml-data/corpfiling/AttachLive/"
 
     def __init__(
@@ -53,8 +56,11 @@ class BseAnnouncementsAdapter(SourceAdapter):
             rate_limit_per_min=rate_limit_per_min,
         )
         self.bse_to_symbol = bse_to_symbol or {}
+        self._prefer_rss_fallback = False
 
     def parse_raw(self, payload: Any) -> List[RawDocument]:
+        if isinstance(payload, str):
+            return _parse_rss_feed(payload, self.source_id, feed_tag="bse_notices", max_snippet=600)
         rows = (
             payload.get("Table", [])
             if isinstance(payload, dict)
@@ -102,19 +108,44 @@ class BseAnnouncementsAdapter(SourceAdapter):
     async def fetch(self, since: Optional[datetime] = None) -> List[RawDocument]:
         if not self.enabled or self.is_circuit_open():
             return []
-        try:
-            resp = await self.http_get(
-                self.API_URL,
-                headers={"Referer": "https://www.bseindia.com/corporates/ann.html"},
-            )
-            if resp is None:
+        t0 = time.monotonic()
+        docs: Optional[List[RawDocument]] = None
+
+        if not self._prefer_rss_fallback:
+            try:
+                resp = await self.http_get(
+                    self.API_URL,
+                    headers={
+                        "Origin": "https://www.bseindia.com",
+                        "Referer": "https://www.bseindia.com/corporates/ann.html",
+                    },
+                    retries=1,
+                )
+                if resp is None:
+                    return []
+                docs = self.parse_raw(resp.json())
+            except Exception as exc:
+                if "403" in str(exc) or "Access Denied" in str(exc):
+                    self._prefer_rss_fallback = True
+                else:
+                    self.record_failure(str(exc))
+                    return []
+
+        if docs is None:
+            try:
+                rss_resp = await self.http_get(
+                    self.RSS_NOTICES_URL,
+                    headers={"Referer": "https://www.bseindia.com/"},
+                )
+                if rss_resp is None:
+                    return []
+                docs = self.parse_raw(rss_resp.text)
+            except Exception as exc:
+                self.record_failure(str(exc))
                 return []
-            docs = self.parse_raw(resp.json())
-            if since:
-                since_utc = ensure_utc(since)
-                docs = [d for d in docs if d.published_at_utc >= since_utc]
-            self.record_success()
-            return docs
-        except Exception as exc:
-            self.record_failure(str(exc))
-            return []
+
+        if since:
+            since_utc = ensure_utc(since)
+            docs = [d for d in docs if d.published_at_utc >= since_utc]
+        self.record_success(lag_seconds=time.monotonic() - t0)
+        return docs

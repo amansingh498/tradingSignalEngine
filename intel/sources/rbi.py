@@ -4,6 +4,7 @@ Covers MPC statements, press releases, and banking/NBFC regulatory notifications
 """
 from __future__ import annotations
 
+import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
@@ -45,8 +46,10 @@ class RbiRssAdapter(SourceAdapter):
     async def fetch(self, since: Optional[datetime] = None) -> List[RawDocument]:
         if not self.enabled or self.is_circuit_open():
             return []
+        t0 = time.monotonic()
         docs: List[RawDocument] = []
         any_ok = False
+        last_err: Optional[str] = None
         for tag, url in self.feeds.items():
             try:
                 resp = await self.http_get(url)
@@ -62,8 +65,11 @@ class RbiRssAdapter(SourceAdapter):
                     items = [d for d in items if d.published_at_utc >= since_utc]
                 docs.extend(items)
                 any_ok = True
-            except Exception:
+            except Exception as exc:
+                last_err = str(exc)
                 continue
         if any_ok:
-            self.record_success()
+            self.record_success(lag_seconds=time.monotonic() - t0)
+        elif last_err:
+            self.record_failure(last_err)
         return docs

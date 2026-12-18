@@ -46,6 +46,8 @@ class SourceAdapter(ABC):
 
         self.etag: Optional[str] = None
         self.last_modified: Optional[str] = None
+        self._etags: Dict[str, str] = {}
+        self._last_modifieds: Dict[str, str] = {}
         self.last_ok: Optional[datetime] = None
         self.last_error: Optional[str] = None
         self.fail_count: int = 0
@@ -128,15 +130,18 @@ class SourceAdapter(ABC):
         }
         if headers:
             req_headers.update(headers)
-        if self.etag:
-            req_headers["If-None-Match"] = self.etag
-        if self.last_modified:
-            req_headers["If-Modified-Since"] = self.last_modified
+        url_etag = self._etags.get(url)
+        url_lm = self._last_modifieds.get(url)
+        if url_etag:
+            req_headers["If-None-Match"] = url_etag
+        if url_lm:
+            req_headers["If-Modified-Since"] = url_lm
 
         last_exc: Optional[Exception] = None
         for attempt in range(retries + 1):
             await self._respect_rate_limit()
             try:
+                t0 = time.monotonic()
                 async with httpx.AsyncClient(
                     timeout=self.timeout_seconds,
                     follow_redirects=True,
@@ -144,13 +149,15 @@ class SourceAdapter(ABC):
                 ) as client:
                     resp = await client.get(url, headers=req_headers)
                 if resp.status_code == 304:
-                    self.record_success()
+                    self.record_success(lag_seconds=time.monotonic() - t0)
                     return None
                 resp.raise_for_status()
                 if "ETag" in resp.headers:
                     self.etag = resp.headers["ETag"]
+                    self._etags[url] = resp.headers["ETag"]
                 if "Last-Modified" in resp.headers:
                     self.last_modified = resp.headers["Last-Modified"]
+                    self._last_modifieds[url] = resp.headers["Last-Modified"]
                 return resp
             except Exception as exc:
                 last_exc = exc
@@ -158,7 +165,6 @@ class SourceAdapter(ABC):
                     backoff = (0.5 * (2**attempt)) + random.uniform(0.05, 0.35)
                     await asyncio.sleep(backoff)
 
-        self.record_failure(str(last_exc))
         raise RuntimeError(f"{self.source_id} HTTP error: {last_exc}")
 
     @staticmethod

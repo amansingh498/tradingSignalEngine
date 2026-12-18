@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import csv
 import io
+import time
 from datetime import datetime, date, timezone
 from typing import Any, Dict, List, Optional
 
@@ -43,8 +44,10 @@ def _parse_nse_dt(dt_str: str) -> datetime:
 class NseCorpAnnouncementsAdapter(SourceAdapter):
     """Fetches NSE equity corporate announcements."""
 
-    BASE_URL = "https://www.nseindia.com"
-    ANN_URL = "https://www.nseindia.com/api/corporate-announcements?index=equities"
+    BASE_URL = "https://www.nseindia.in"
+    FALLBACK_BASE_URL = "https://www.nseindia.com"
+    ANN_URL = "https://www.nseindia.in/api/corporate-announcements?index=equities"
+    FALLBACK_ANN_URL = "https://www.nseindia.com/api/corporate-announcements?index=equities"
 
     def __init__(self, enabled: bool = True, rate_limit_per_min: int = 20):
         super().__init__(
@@ -111,18 +114,21 @@ class NseCorpAnnouncementsAdapter(SourceAdapter):
             "Referer": f"{self.BASE_URL}/companies-listing/corporate-filings-announcements",
         }
         await self._respect_rate_limit()
+        t0 = time.monotonic()
         try:
             async with httpx.AsyncClient(timeout=self.timeout_seconds, follow_redirects=True) as client:
-                home_resp = await client.get(self.BASE_URL, headers=headers)
-                cookies = dict(home_resp.cookies)
-                resp = await client.get(self.ANN_URL, headers=headers, cookies=cookies)
+                resp = await client.get(self.ANN_URL, headers=headers)
+                if resp.status_code in (401, 403):
+                    home_resp = await client.get(self.FALLBACK_BASE_URL, headers=headers)
+                    cookies = dict(home_resp.cookies)
+                    resp = await client.get(self.FALLBACK_ANN_URL, headers=headers, cookies=cookies)
                 resp.raise_for_status()
                 data = resp.json()
             docs = self.parse_raw(data)
             if since:
                 since_utc = ensure_utc(since)
                 docs = [d for d in docs if d.published_at_utc >= since_utc]
-            self.record_success()
+            self.record_success(lag_seconds=time.monotonic() - t0)
             return docs
         except Exception as exc:
             self.record_failure(str(exc))
@@ -135,9 +141,9 @@ class NseMarketDataAdapter(SourceAdapter):
     board meetings (calendar), and F&O ban / surveillance lists.
     """
 
-    BASE_URL = "https://www.nseindia.com"
-    BOARD_MEETINGS_URL = "https://www.nseindia.com/api/corporate-board-meetings?index=equities"
-    FII_DII_URL = "https://www.nseindia.com/api/fiidiiTradeReact"
+    BASE_URL = "https://www.nseindia.in"
+    BOARD_MEETINGS_URL = "https://www.nseindia.in/api/corporate-board-meetings?index=equities"
+    FII_DII_URL = "https://www.nseindia.in/api/fiidiiTradeReact"
     FNO_BAN_URL = "https://nsearchives.nseindia.com/content/fo/fo_secban.csv"
 
     def __init__(self, enabled: bool = True, rate_limit_per_min: int = 15):
@@ -267,13 +273,15 @@ class NseMarketDataAdapter(SourceAdapter):
         docs: List[RawDocument] = []
         now = datetime.now(timezone.utc)
         await self._respect_rate_limit()
+        t0 = time.monotonic()
+        any_ok = False
+        last_err: Optional[str] = None
         try:
             async with httpx.AsyncClient(timeout=self.timeout_seconds, follow_redirects=True) as client:
-                home = await client.get(self.BASE_URL, headers=headers)
-                cookies = dict(home.cookies)
                 try:
-                    fii_resp = await client.get(self.FII_DII_URL, headers=headers, cookies=cookies)
+                    fii_resp = await client.get(self.FII_DII_URL, headers=headers)
                     if fii_resp.status_code == 200:
+                        any_ok = True
                         fii_data = self.parse_fii_dii_json(fii_resp.json())
                         self.latest_fii_dii = fii_data
                         docs.append(
@@ -289,17 +297,19 @@ class NseMarketDataAdapter(SourceAdapter):
                                 metadata={"kind": "fii_dii", **fii_data},
                             )
                         )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    last_err = str(exc)
                 try:
-                    bm_resp = await client.get(self.BOARD_MEETINGS_URL, headers=headers, cookies=cookies)
+                    bm_resp = await client.get(self.BOARD_MEETINGS_URL, headers=headers)
                     if bm_resp.status_code == 200:
+                        any_ok = True
                         self.latest_board_meetings = self.parse_board_meetings(bm_resp.json())
-                except Exception:
-                    pass
+                except Exception as exc:
+                    last_err = str(exc)
                 try:
                     ban_resp = await client.get(self.FNO_BAN_URL, headers=headers)
                     if ban_resp.status_code == 200:
+                        any_ok = True
                         banned = self.parse_fno_ban_csv(ban_resp.text)
                         for sym in banned:
                             docs.append(
@@ -316,9 +326,12 @@ class NseMarketDataAdapter(SourceAdapter):
                                     metadata={"kind": "fno_ban", "symbol": sym},
                                 )
                             )
-                except Exception:
-                    pass
-            self.record_success()
+                except Exception as exc:
+                    last_err = str(exc)
+            if any_ok:
+                self.record_success(lag_seconds=time.monotonic() - t0)
+            else:
+                self.record_failure(last_err or "All NSE market data sub-requests failed")
             return docs
         except Exception as exc:
             self.record_failure(str(exc))

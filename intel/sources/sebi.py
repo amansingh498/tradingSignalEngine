@@ -3,6 +3,7 @@ SEBI Circulars and Enforcement Orders RSS Adapter (T1).
 """
 from __future__ import annotations
 
+import time
 from datetime import datetime
 from typing import Any, List, Optional
 
@@ -36,6 +37,7 @@ class SebiRssAdapter(SourceAdapter):
     async def fetch(self, since: Optional[datetime] = None) -> List[RawDocument]:
         if not self.enabled or self.is_circuit_open():
             return []
+        t0 = time.monotonic()
         try:
             resp = await self.http_get(self.url)
             if resp is None:
@@ -44,7 +46,7 @@ class SebiRssAdapter(SourceAdapter):
             if since:
                 since_utc = ensure_utc(since)
                 docs = [d for d in docs if d.published_at_utc >= since_utc]
-            self.record_success()
+            self.record_success(lag_seconds=time.monotonic() - t0)
             return docs
         except Exception as exc:
             self.record_failure(str(exc))

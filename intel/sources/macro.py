@@ -9,6 +9,7 @@ import asyncio
 import hashlib
 import math
 import random
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
@@ -143,6 +144,7 @@ class GlobalMacroAdapter(SourceAdapter):
         return out
 
     async def refresh_zscores(self, lookback: int = 60, z_clamp: float = 3.0) -> Dict[str, MacroZScore]:
+        t0 = time.monotonic()
         now = datetime.now(timezone.utc)
         series_map: Dict[str, List[float]] = {}
         if self.allow_live:
@@ -160,7 +162,7 @@ class GlobalMacroAdapter(SourceAdapter):
             self.series_cache[var] = vals
             self.latest_zscores[var] = compute_macro_zscore(var, vals, ts=now, lookback=lookback, z_clamp=z_clamp)
 
-        self.record_success()
+        self.record_success(lag_seconds=time.monotonic() - t0)
         return self.latest_zscores
 
     async def fetch(self, since: Optional[datetime] = None) -> List[RawDocument]:
