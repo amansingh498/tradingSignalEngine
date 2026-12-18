@@ -301,3 +301,58 @@ async def test_bse_rss_fallback_tmpv_alias_cooldown_and_favicon(tmp_path: Path, 
         await main._handle_pubsub_message({"type": "TICK", "symbol": "RELIANCE", "price": 1350.5, "signal": {"verdict": "BUY", "score": 35}})
         assert main.latest_signals["RELIANCE"]["verdict"] == "BUY"
         assert main.data_feed.live_prices["RELIANCE"] == 1350.5
+
+
+@pytest.mark.asyncio
+async def test_deployment_url_normalization_preflight_and_worker_health(tmp_path: Path, monkeypatch):
+    from intel.settings import get_settings, normalize_database_url
+    from scripts.preflight import run_preflight
+    import workers
+
+    # 1. PaaS DATABASE_URL normalization (postgres://, postgresql://, sslmode -> ssl)
+    assert (
+        normalize_database_url("postgres://u:p@host:5432/db?sslmode=require")
+        == "postgresql+asyncpg://u:p@host:5432/db?ssl=require"
+    )
+    assert (
+        normalize_database_url("postgresql://u:p@host:5432/db")
+        == "postgresql+asyncpg://u:p@host:5432/db"
+    )
+    monkeypatch.delenv("INTEL_DATABASE_URL", raising=False)
+    monkeypatch.setenv("DATABASE_URL", "postgres://u:p@host:5432/db?sslmode=require")
+    assert get_settings().database_url == "postgresql+asyncpg://u:p@host:5432/db?ssl=require"
+
+    # 2. Production preflight fails on weak secret / synthetic fallback / wildcard CORS
+    db_file = tmp_path / "preflight.db"
+    monkeypatch.setenv("INTEL_DATABASE_URL", f"sqlite+aiosqlite:///{db_file.as_posix()}")
+    monkeypatch.setenv("ENV", "prod")
+    monkeypatch.setenv("ALLOW_SYNTHETIC_FALLBACK", "true")
+    monkeypatch.setenv("ADMIN_API_KEY", "change-me-in-prod")
+    monkeypatch.setenv("CORS_ORIGINS", "*")
+    monkeypatch.setenv("WORKER_MODE", "all")
+
+    bad_errors = await run_preflight(allow_dev=False)
+    assert any("ALLOW_SYNTHETIC_FALLBACK" in e for e in bad_errors)
+    assert any("ADMIN_API_KEY" in e for e in bad_errors)
+    assert any("CORS_ORIGINS" in e for e in bad_errors)
+
+    # Strict preflight passes when cleanly configured
+    monkeypatch.setenv("ALLOW_SYNTHETIC_FALLBACK", "false")
+    monkeypatch.setenv("ADMIN_API_KEY", "a_very_strong_prod_secret_token_12345")
+    monkeypatch.setenv("CORS_ORIGINS", "https://signals.example.com")
+    ok_errors = await run_preflight(allow_dev=False)
+    assert ok_errors == []
+
+    # 3. Worker healthcheck verifies DB ping + heartbeat freshness
+    hb_path = tmp_path / "hb"
+    monkeypatch.setattr(workers, "HEARTBEAT_PATH", hb_path)
+    workers._touch_heartbeat("streamer")
+    assert await workers.check_worker_health(max_heartbeat_age_sec=60.0)
+    hb_path.write_text("streamer:100.0", encoding="utf-8")
+    assert not await workers.check_worker_health(max_heartbeat_age_sec=60.0)
+
+    # 4. Deployment artifacts & LF entrypoint integrity
+    for rel in (".env.example", "Dockerfile", "docker-compose.yml", "render.yaml", "deploy/Caddyfile", "deploy/DEPLOYMENT.md", ".github/workflows/ci.yml"):
+        assert Path(rel).exists(), f"Missing deployment artifact: {rel}"
+    entrypoint_bytes = Path("scripts/entrypoint.sh").read_bytes()
+    assert b"\r\n" not in entrypoint_bytes, "scripts/entrypoint.sh must use LF line endings"

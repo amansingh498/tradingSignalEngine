@@ -39,8 +39,16 @@ tradingSignalEngine/
 ├── main.py                      # FastAPI gateway, probes (/healthz, /readyz, /metrics), WebSocket hub
 ├── workers.py                   # Standalone `streamer` and `scheduler` background processes
 ├── alembic/                     # Versioned async SQLAlchemy migrations (SQLite & PostgreSQL)
-├── Dockerfile                   # Multi-stage Linux container image
+├── Dockerfile                   # Multi-stage Linux container image (entrypoint + $PORT support)
 ├── docker-compose.yml           # Postgres + Redis + migrate + api (2 workers) + streamer + scheduler
+├── render.yaml                  # Single-container PaaS Blueprint (Render + Postgres)
+├── .env.example                 # Production environment variable template
+├── scripts/
+│   ├── entrypoint.sh            # Runs Alembic migrations & starts proxy-aware Uvicorn
+│   └── preflight.py             # Deployment readiness check (secrets, config, DB, Redis)
+├── deploy/
+│   ├── Caddyfile                # Production HTTPS + WebSocket reverse-proxy config
+│   └── DEPLOYMENT.md            # Step-by-step VPS & PaaS deployment runbook
 ├── engine/                      # Technical indicators, confluence, CCXT/equity data feed, backtester
 ├── intel/
 │   ├── config/                  # Versioned YAML/CSV config (50 NSE stocks incl. TMPV, holidays, weights, taxonomy)
@@ -107,19 +115,28 @@ http://127.0.0.1:8000
 | `PDF_MAX_BYTES` / `PDF_MAX_PAGES` / `PDF_TIMEOUT_SECONDS` | `10MB` / `12` / `15s` | Subprocess isolation caps (`pdf_worker.py`) for company IR PDF extraction |
 | `GEMINI_API_KEY` / `OPENAI_API_KEY` | unset (disabled) | Enables optional temperature-0 schema-validated LLM parser in `classify_llm.py` |
 
-### Production Deployment (Docker Compose: Postgres + Redis + Workers)
+### Production Deployment (Docker Compose & PaaS)
+
+See [deploy/DEPLOYMENT.md](deploy/DEPLOYMENT.md) for the complete VPS (Docker Compose + Caddy TLS) and PaaS (`render.yaml` / Cloud Run / Railway) runbook.
 
 ```bash
-# Run database migrations and start Postgres, Redis, API gateway (2 workers), streamer, and scheduler
+# 1. Create production environment file from template
+cp .env.example .env
+
+# 2. Run database migrations and start Postgres, Redis, API gateway, streamer, and scheduler
 docker compose up --build -d
+
+# 3. Verify strict production configuration & live dependencies
+docker compose exec api python -m scripts.preflight
 ```
 
 The production stack includes:
 * `migrate` (`alembic upgrade head` against PostgreSQL)
-* `api` (`uvicorn main:app --workers 2`, `WORKER_MODE=api` subscribing to Redis Pub/Sub)
-* `streamer` (`python workers.py streamer` publishing CCXT/NSE ticks to Redis)
-* `scheduler` (`python workers.py scheduler` running T1/T2 ingestion & isolated PDF parsing)
+* `api` (`uvicorn main:app --workers 2 --proxy-headers`, `WORKER_MODE=api` subscribing to Redis Pub/Sub)
+* `streamer` (`python workers.py streamer` with DB/Redis + heartbeat `healthcheck`)
+* `scheduler` (`python workers.py scheduler` with T1/T2 ingestion, isolated PDF parsing & `healthcheck`)
 * Probes & metrics: `GET /healthz`, `GET /readyz`, `GET /metrics` (Prometheus)
+* CI workflow: `.github/workflows/ci.yml` (`pytest`, Alembic check, `preflight --allow-dev`, Docker build)
 
 ---
 
@@ -164,7 +181,7 @@ The production stack includes:
 ## 🧪 Running Tests
 
 ```powershell
-# Run full suite (22 tests: scaffolding, deterministic scoring, macro/calendar/flows, API/replay, hardening)
+# Run full suite (scaffolding, deterministic scoring, macro/calendar/flows, API/replay, hardening & deployment)
 .\.venv\Scripts\pytest.exe -v
 ```
 
