@@ -70,6 +70,8 @@ tradingSignalEngine/
 │   └── settings.py              # Environment-driven configuration with fail-closed ENV=prod guards
 ├── static/                      # Web terminal frontend (index.html, styles.css, app.js, lightweight-charts.js)
 ├── tests/intel/                 # Pytest suite (scaffolding, factors, replay, API, production hardening) & fixtures
+├── CONTRIBUTING.md              # Contribution workflow, coding guardrails, CI & testing guide
+├── LICENSE                      # MIT License (Copyright Aslan Industries)
 ├── alembic.ini
 ├── pytest.ini
 └── requirements.txt
@@ -194,5 +196,19 @@ Or on Linux / macOS:
 ```bash
 pytest -v
 ```
+
+---
+
+## 🤝 Contributing
+
+Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, engineering guardrails, offline fixture expectations, CI verification commands, and commit conventions.
+
+---
+
+## 📄 License
+
+This project is licensed under the **MIT License** — see the [LICENSE](LICENSE) file for details.
+
+---
 
 > **Disclaimer:** Quantitative signal intelligence is provided for research and informational purposes only. Not investment advice.
