@@ -52,11 +52,31 @@ curl -fsS http://127.0.0.1:8000/readyz
 
 ---
 
-## 3. Option B — Single-Container PaaS (Render / Railway / Cloud Run)
+## 3. Option B — Backend on Render + Frontend on Vercel (Recommended Split-Origin)
 
-- `render.yaml` configures a turnkey Blueprint with Managed PostgreSQL, Redis, and the Docker web service (`WORKER_MODE=all`, `/readyz` healthcheck).
-- Standard `postgres://...` and `postgresql://...` connection strings (including `?sslmode=require`) injected via `INTEL_DATABASE_URL` or `DATABASE_URL` are automatically normalized to `postgresql+asyncpg://...` in `intel/settings.py`.
-- `scripts/entrypoint.sh` automatically runs `alembic upgrade head` (when `RUN_MIGRATIONS=true`), binds `0.0.0.0:${PORT:-8000}`, and enables `--proxy-headers`.
+This repository includes both `render.yaml` (Docker backend + Postgres) and `vercel.json` + `scripts/build-vercel.mjs` (static frontend + WebSocket client).
+
+### Step 1: Deploy Backend on Render (`render.yaml`)
+1. Connect https://github.com/amansingh498/aslansignalengine.git in Render (**New → Blueprint** or **New Web Service → Docker**).
+2. Render runs `Dockerfile` / `scripts/entrypoint.sh`, executes `alembic upgrade head` automatically, binds `0.0.0.0:$PORT`, and checks `/readyz`.
+3. Verify environment variables on Render:
+   - `ENV=prod`
+   - `ALLOW_SYNTHETIC_FALLBACK=false` (or `"true"` temporarily if testing offline)
+   - `CRYPTO_EXCHANGE_ID=kucoin` (recommended for US Render regions, where `binance.com` returns HTTP 451)
+   - `CORS_ORIGINS=https://<your-vercel-domain>.vercel.app`
+   - `CORS_ORIGIN_REGEX=^https://.*\.vercel\.app$` (tighten to your project subdomain once finalized)
+   - `ADMIN_API_KEY` (auto-generated in `render.yaml` or set manually)
+4. Copy your Render service URL (e.g., `https://aslan-signal-engine.onrender.com`) and verify `https://<your-render-url>/readyz` returns `200 OK`.
+
+### Step 2: Deploy Frontend on Vercel (`vercel.json`)
+1. Import the same repository in Vercel (**Keep Root Directory at `.`**).
+2. Vercel detects `vercel.json` automatically (`buildCommand: node scripts/build-vercel.mjs`, `outputDirectory: dist`).
+3. Add Environment Variable in Vercel Project Settings:
+   - `API_BASE_URL=https://<your-render-url>` (no trailing slash)
+4. Deploy. `build-vercel.mjs` generates `dist/static/js/config.js` so all `/api/*` REST calls and `wss://<your-render-url>/ws` WebSockets target your Render backend directly.
+
+> **Monolith Fallback:** Your Render backend URL (`https://<your-render-url>/`) also serves the exact same UI natively on same-origin.
+> **Managed Postgres URLs:** Standard `postgres://...` and `postgresql://...` connection strings (including `?sslmode=require`) injected via `INTEL_DATABASE_URL` or `DATABASE_URL` are automatically normalized to `postgresql+asyncpg://...` in `intel/settings.py`.
 
 ---
 

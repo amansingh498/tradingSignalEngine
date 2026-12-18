@@ -343,6 +343,12 @@ async def test_deployment_url_normalization_preflight_and_worker_health(tmp_path
     ok_errors = await run_preflight(allow_dev=False)
     assert ok_errors == []
 
+    monkeypatch.setenv("CORS_ORIGIN_REGEX", r"^https://.*\.vercel\.app$")
+    monkeypatch.setenv("CRYPTO_EXCHANGE_ID", "kucoin")
+    st_vercel = get_settings()
+    assert st_vercel.cors_origin_regex == r"^https://.*\.vercel\.app$"
+    assert st_vercel.crypto_exchange_id == "kucoin"
+
     # 3. Worker healthcheck verifies DB ping + heartbeat freshness
     hb_path = tmp_path / "hb"
     monkeypatch.setattr(workers, "HEARTBEAT_PATH", hb_path)
@@ -352,7 +358,18 @@ async def test_deployment_url_normalization_preflight_and_worker_health(tmp_path
     assert not await workers.check_worker_health(max_heartbeat_age_sec=60.0)
 
     # 4. Deployment artifacts & LF entrypoint integrity
-    for rel in (".env.example", "Dockerfile", "docker-compose.yml", "render.yaml", "deploy/Caddyfile", "deploy/DEPLOYMENT.md", ".github/workflows/ci.yml"):
+    for rel in (
+        ".env.example",
+        "Dockerfile",
+        "docker-compose.yml",
+        "render.yaml",
+        "vercel.json",
+        "scripts/build-vercel.mjs",
+        "static/js/config.js",
+        "deploy/Caddyfile",
+        "deploy/DEPLOYMENT.md",
+        ".github/workflows/ci.yml",
+    ):
         assert Path(rel).exists(), f"Missing deployment artifact: {rel}"
     entrypoint_bytes = Path("scripts/entrypoint.sh").read_bytes()
     assert b"\r\n" not in entrypoint_bytes, "scripts/entrypoint.sh must use LF line endings"

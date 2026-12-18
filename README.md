@@ -41,9 +41,11 @@ tradingSignalEngine/
 ├── alembic/                     # Versioned async SQLAlchemy migrations (SQLite & PostgreSQL)
 ├── Dockerfile                   # Multi-stage Linux container image (entrypoint + $PORT support)
 ├── docker-compose.yml           # Postgres + Redis + migrate + api (2 workers) + streamer + scheduler
-├── render.yaml                  # Single-container PaaS Blueprint (Render + Postgres)
+├── render.yaml                  # Render Docker backend + managed Postgres blueprint
+├── vercel.json                  # Vercel static frontend + API_BASE_URL config generator
 ├── .env.example                 # Production environment variable template
 ├── scripts/
+│   ├── build-vercel.mjs         # Builds dist/ frontend & injects Render API_BASE_URL
 │   ├── entrypoint.sh            # Runs Alembic migrations & starts proxy-aware Uvicorn
 │   └── preflight.py             # Deployment readiness check (secrets, config, DB, Redis)
 ├── deploy/
@@ -106,7 +108,9 @@ http://127.0.0.1:8000
 | `ENV` | `dev` | Runtime mode (`dev` or `prod`); `prod` disables synthetic fallback, enforces `ADMIN_API_KEY`, and enables JSON logs |
 | `ALLOW_SYNTHETIC_FALLBACK` | `true` (`dev`) / `false` (`prod`) | Gates offline synthetic candle fallback; when `false`, offline feeds return HTTP `503` (`STALE`) |
 | `ADMIN_API_KEY` | unset (`dev`) / required (`prod`) | Bearer / `X-API-Key` token protecting `POST /*/config`, `POST /api/intel/ingest`, and backtest triggers |
-| `CORS_ORIGINS` | `*` (`dev`) / explicit (`prod`) | Comma-separated CORS allowlist |
+| `CORS_ORIGINS` / `CORS_ORIGIN_REGEX` | `*` (`dev`) / explicit (`prod`) | Comma-separated CORS allowlist + optional regex (e.g. Vercel previews) |
+| `CRYPTO_EXCHANGE_ID` | `binance` | CCXT exchange ID (use `kucoin` / `kraken` if deploying in US regions) |
+| `API_BASE_URL` *(Vercel)* | unset (same-origin) | Render backend URL injected at build time by `scripts/build-vercel.mjs` |
 | `INTEL_DATABASE_URL` | `sqlite+aiosqlite:///intel/intel.db` | Async SQLAlchemy DB URL (PostgreSQL in prod: `postgresql+asyncpg://...`) |
 | `REDIS_URL` | unset | Enables Redis Pub/Sub event bus for multi-worker API + dedicated worker fan-out |
 | `WORKER_MODE` | `all` | Process role (`all` for local single-process, `api` for horizontally scaled gateway, `streamer`, `scheduler`) |
@@ -115,9 +119,9 @@ http://127.0.0.1:8000
 | `PDF_MAX_BYTES` / `PDF_MAX_PAGES` / `PDF_TIMEOUT_SECONDS` | `10MB` / `12` / `15s` | Subprocess isolation caps (`pdf_worker.py`) for company IR PDF extraction |
 | `GEMINI_API_KEY` / `OPENAI_API_KEY` | unset (disabled) | Enables optional temperature-0 schema-validated LLM parser in `classify_llm.py` |
 
-### Production Deployment (Docker Compose & PaaS)
+### Production Deployment (Render + Vercel & Docker Compose)
 
-See [deploy/DEPLOYMENT.md](deploy/DEPLOYMENT.md) for the complete VPS (Docker Compose + Caddy TLS) and PaaS (`render.yaml` / Cloud Run / Railway) runbook.
+See [deploy/DEPLOYMENT.md](deploy/DEPLOYMENT.md) for the complete **Backend on Render + Frontend on Vercel** guide (`render.yaml` + `vercel.json`), as well as the VPS Docker Compose + Caddy TLS runbook.
 
 ```bash
 # 1. Create production environment file from template
