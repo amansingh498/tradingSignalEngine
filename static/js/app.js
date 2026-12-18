@@ -6,6 +6,27 @@
  */
 
 // Global Chart & App State
+const ASLAN_CFG = window.ASLAN_CONFIG || {};
+const API_BASE = (ASLAN_CFG.apiBase || "").trim().replace(/\/+$/, "");
+
+function apiUrl(path) {
+  return API_BASE ? `${API_BASE}${path}` : path;
+}
+
+function wsEndpointUrl() {
+  if (ASLAN_CFG.wsBase && ASLAN_CFG.wsBase.trim()) {
+    const clean = ASLAN_CFG.wsBase.trim().replace(/\/+$/, "");
+    return clean.endsWith("/ws") ? clean : `${clean}/ws`;
+  }
+  if (API_BASE) {
+    const u = new URL(API_BASE, window.location.origin);
+    const proto = u.protocol === "https:" ? "wss:" : "ws:";
+    return `${proto}//${u.host}/ws`;
+  }
+  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${protocol}//${window.location.host}/ws`;
+}
+
 let chart = null;
 let candleSeries = null;
 let volumeSeries = null;
@@ -230,7 +251,7 @@ function initMainChart() {
 // Fetch Candles and Update Chart
 async function loadCandles(symbol, timeframe) {
   try {
-    const res = await fetch(`/api/candles?symbol=${encodeURIComponent(symbol)}&timeframe=${timeframe}&limit=160`);
+    const res = await fetch(apiUrl(`/api/candles?symbol=${encodeURIComponent(symbol)}&timeframe=${timeframe}&limit=160`));
     if (res.status === 503) {
       updateDataQualityBadge("STALE");
       verdictBadgeEl.textContent = "FEED STALE";
@@ -566,7 +587,7 @@ function renderCombinedWatchlist(markets) {
 
 async function loadMarkets() {
   try {
-    const res = await fetch(`/api/markets?market=${encodeURIComponent(activeMarketFilter)}`);
+    const res = await fetch(apiUrl(`/api/markets?market=${encodeURIComponent(activeMarketFilter)}`));
     const data = await res.json();
     renderCombinedWatchlist(data.markets || []);
   } catch (e) {
@@ -576,8 +597,7 @@ async function loadMarkets() {
 
 // WebSocket Connection Management
 function connectWebSocket() {
-  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  const wsUrl = `${protocol}//${window.location.host}/ws`;
+  const wsUrl = wsEndpointUrl();
   ws = new WebSocket(wsUrl);
 
   ws.onopen = () => {
@@ -686,7 +706,7 @@ async function populateIntelCompanies() {
   const selectEl = document.getElementById("intelSymbolSelect");
   if (!selectEl || selectEl.options.length > 0) return;
   try {
-    const res = await fetch("/api/intel/companies");
+    const res = await fetch(apiUrl("/api/intel/companies"));
     const data = await res.json();
     (data.companies || []).forEach(c => {
       const opt = document.createElement("option");
@@ -708,10 +728,10 @@ async function loadStockIntel(symbol, forceRefresh = false) {
   try {
     const refreshParam = forceRefresh ? "&refresh=true" : "&refresh=false";
     const [stockRes, explainRes, eventsRes, calRes] = await Promise.all([
-      fetch(`/api/intel/stock/${encodeURIComponent(symbol)}?horizons=1D,1W,2W${refreshParam}`),
-      fetch(`/api/intel/stock/${encodeURIComponent(symbol)}/explain?horizon=${activeExplainHorizon}`),
-      fetch(`/api/intel/stock/${encodeURIComponent(symbol)}/events`),
-      fetch(`/api/intel/calendar?symbol=${encodeURIComponent(symbol)}`),
+      fetch(apiUrl(`/api/intel/stock/${encodeURIComponent(symbol)}?horizons=1D,1W,2W${refreshParam}`)),
+      fetch(apiUrl(`/api/intel/stock/${encodeURIComponent(symbol)}/explain?horizon=${activeExplainHorizon}`)),
+      fetch(apiUrl(`/api/intel/stock/${encodeURIComponent(symbol)}/events`)),
+      fetch(apiUrl(`/api/intel/calendar?symbol=${encodeURIComponent(symbol)}`)),
     ]);
     const stockData = await stockRes.json();
     const explainData = await explainRes.json();
@@ -895,9 +915,9 @@ function renderEventTimeline(events, contribs) {
 async function loadMacroAndSourcesTab() {
   try {
     const [macroRes, secRes, healthRes] = await Promise.all([
-      fetch("/api/intel/macro"),
-      fetch("/api/intel/sectors/heatmap"),
-      fetch("/api/intel/sources/health"),
+      fetch(apiUrl("/api/intel/macro")),
+      fetch(apiUrl("/api/intel/sectors/heatmap")),
+      fetch(apiUrl("/api/intel/sources/health")),
     ]);
     const macroData = await macroRes.json();
     const secData = await secRes.json();
@@ -965,7 +985,7 @@ function renderSectorHeatmap(sectors) {
 async function loadSectorDetail(sector) {
   const box = document.getElementById("sectorDetailBox");
   try {
-    const res = await fetch(`/api/intel/sector/${encodeURIComponent(sector)}`);
+    const res = await fetch(apiUrl(`/api/intel/sector/${encodeURIComponent(sector)}`));
     const data = await res.json();
     const movers = (data.stocks || [])
       .map(m => `<span class="badge-mini">${escapeHtml(m.symbol)}: ${m.score_1d >= 0 ? "+" : ""}${m.score_1d}</span>`)
@@ -994,7 +1014,7 @@ function renderSourcesHealth(sources) {
 async function loadGlobalFeed() {
   const feedEl = document.getElementById("globalFeedList");
   try {
-    const res = await fetch("/api/intel/feed?limit=25");
+    const res = await fetch(apiUrl("/api/intel/feed?limit=25"));
     const data = await res.json();
     feedEl.innerHTML = "";
     if (!data.events || data.events.length === 0) {
@@ -1131,7 +1151,7 @@ if (ingestSubmitBtn) {
     if (!title) return;
     ingestSubmitBtn.disabled = true;
     try {
-      const res = await fetch("/api/intel/ingest", {
+      const res = await fetch(apiUrl("/api/intel/ingest"), {
         method: "POST",
         headers: adminHeaders(),
         body: JSON.stringify({
@@ -1207,8 +1227,8 @@ if (openConfigBtn) {
   openConfigBtn.addEventListener("click", async () => {
     try {
       const [techRes, intelCfgRes] = await Promise.all([
-        fetch("/api/strategy/config"),
-        fetch("/api/intel/config"),
+        fetch(apiUrl("/api/strategy/config")),
+        fetch(apiUrl("/api/intel/config")),
       ]);
       const cfg = await techRes.json();
       intelConfigCache = await intelCfgRes.json();
@@ -1252,7 +1272,7 @@ if (saveConfigBtn) {
       weight_bollinger: parseFloat(document.getElementById("sliderBollinger").value),
       atr_sl_multiplier: parseFloat(document.getElementById("sliderAtrSl").value),
     };
-    const r1 = await fetch("/api/strategy/config", {
+    const r1 = await fetch(apiUrl("/api/strategy/config"), {
       method: "POST",
       headers: adminHeaders(),
       body: JSON.stringify(payload),
@@ -1269,7 +1289,7 @@ if (saveConfigBtn) {
       hWeights[sl.dataset.grp] = parseFloat(sl.value);
     });
     if (Object.keys(hWeights).length > 0) {
-      const r2 = await fetch("/api/intel/config", {
+      const r2 = await fetch(apiUrl("/api/intel/config"), {
         method: "POST",
         headers: adminHeaders(),
         body: JSON.stringify({
@@ -1341,7 +1361,7 @@ async function runBacktest(silentAuth = false) {
   btn.disabled = true;
 
   try {
-    const res = await fetch("/api/backtest", {
+    const res = await fetch(apiUrl("/api/backtest"), {
       method: "POST",
       headers: adminHeaders(),
       body: JSON.stringify({
@@ -1420,7 +1440,7 @@ async function runIntelCalibration() {
   btn.disabled = true;
 
   try {
-    const res = await fetch("/api/intel/backtest", {
+    const res = await fetch(apiUrl("/api/intel/backtest"), {
       method: "POST",
       headers: adminHeaders(),
       body: JSON.stringify({

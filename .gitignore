@@ -45,6 +45,9 @@ env/
 .DS_Store
 Thumbs.db
 
+# Vercel / frontend build output
+dist/
+
 # Intel Engine local SQLite runtime & test cache
 intel/*.db
 intel/*.sqlite*
