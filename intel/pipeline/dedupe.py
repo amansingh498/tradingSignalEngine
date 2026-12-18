@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional, Set, Tuple
 
 from intel.models import RawDocument, Tier
@@ -62,12 +62,43 @@ class DocumentDeduplicator:
         self.clusters: Dict[str, ClusterRecord] = {}
 
     def is_exact_duplicate(self, doc: RawDocument) -> bool:
-        key = (doc.source_id, doc.external_id)
+        key = (doc.source_id, doc.external_id[:250])
         if key in self.seen_source_ext:
             return True
         if doc.raw_hash and doc.raw_hash in self.seen_hashes:
             return True
         return False
+
+    def preload(
+        self,
+        records: List[Tuple[str, str, str, Optional[str], str, datetime]],
+        now: Optional[datetime] = None,
+    ) -> None:
+        """
+        Hydrates deduplicator state from DB rows:
+        (source_id, external_id, raw_hash, cluster_id, title, published_at).
+        """
+        ref = ensure_utc(now or datetime.now(timezone.utc))
+        for source_id, external_id, raw_hash, cluster_id, title, pub_at in records:
+            self.seen_source_ext.add((source_id, external_id[:250]))
+            if raw_hash:
+                self.seen_hashes.add(raw_hash)
+            pub_utc = ensure_utc(pub_at)
+            if cluster_id and abs((ref - pub_utc).total_seconds()) <= self.window.total_seconds():
+                rec = self.clusters.get(cluster_id)
+                if rec is None:
+                    self.clusters[cluster_id] = ClusterRecord(
+                        cluster_id=cluster_id,
+                        tokens=tokenize_title(title),
+                        best_tier="T2",
+                        sources={source_id},
+                        first_seen=pub_utc,
+                        last_seen=pub_utc,
+                        authority_confirmed=False,
+                    )
+                else:
+                    rec.sources.add(source_id)
+                    rec.last_seen = max(rec.last_seen, pub_utc)
 
     def register(self, doc: RawDocument, tier: Tier) -> Tuple[bool, str, int, Tier, bool]:
         """
@@ -79,7 +110,7 @@ class DocumentDeduplicator:
             rec = self.clusters.get(cid)
             return True, cid, len(rec.sources) if rec else 1, rec.best_tier if rec else tier, False
 
-        self.seen_source_ext.add((doc.source_id, doc.external_id))
+        self.seen_source_ext.add((doc.source_id, doc.external_id[:250]))
         if doc.raw_hash:
             self.seen_hashes.add(doc.raw_hash)
 

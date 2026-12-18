@@ -6,8 +6,10 @@ persists to DB, and triggers score recomputation + WebSocket alerts.
 """
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Set
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -82,6 +84,7 @@ class IntelPipelineCoordinator:
         }
         self._apply_source_config()
         self.scheduler: Optional[AsyncIOScheduler] = None
+        self._bg_sync_task: Optional[asyncio.Task] = None
         self.last_scores_1d: Dict[str, tuple[int, str]] = {}
 
     def _apply_source_config(self) -> None:
@@ -95,12 +98,44 @@ class IntelPipelineCoordinator:
                     adapter.enabled = src_def.enabled
                 adapter.rate_limit_per_min = src_def.rate_limit_per_min
 
+    async def hydrate_deduper(self, limit: int = 2000) -> int:
+        """Preloads recent raw_documents into the in-memory deduplicator across restarts."""
+        from sqlalchemy import desc
+
+        async with self.db.session_factory() as session:
+            res = await session.execute(
+                select(
+                    RawDocumentRow.source_id,
+                    RawDocumentRow.external_id,
+                    RawDocumentRow.raw_hash,
+                    RawDocumentRow.cluster_id,
+                    RawDocumentRow.title,
+                    RawDocumentRow.published_at,
+                )
+                .order_by(desc(RawDocumentRow.published_at))
+                .limit(limit)
+            )
+            rows = res.all()
+        self.deduper.preload([(r[0], r[1], r[2], r[3], r[4], r[5]) for r in rows])
+        return len(rows)
+
     async def sync_calendar_baseline(self) -> List[CalendarEvent]:
+        from sqlalchemy import delete
+
         events = self.calendar_adapter.build_baseline_calendar()
         async with self.db.session_factory() as session:
+            # Remove legacy shifting cal_* duplicate rows if present
+            await session.execute(
+                delete(CalendarEventRow).where(CalendarEventRow.id.like("cal_%"))
+            )
             for ev in events:
                 existing = await session.get(CalendarEventRow, ev.id)
-                if not existing:
+                if existing:
+                    existing.date = ev.date
+                    existing.time_ist = ev.time_ist
+                    existing.importance = ev.importance
+                    existing.title = ev.title
+                else:
                     session.add(
                         CalendarEventRow(
                             id=ev.id,
@@ -144,7 +179,11 @@ class IntelPipelineCoordinator:
     async def ingest_documents(self, raw_docs: List[RawDocument]) -> List[Event]:
         """Normalizes, dedupes, resolves entities, classifies, persists, and rescores affected symbols."""
         created_events: List[Event] = []
-        dirty_symbols: Set[str] = set()
+        eager_dirty_symbols: Set[str] = set()
+        watchlist_set = set(list(self.config.companies.keys())[:15])
+
+        seen_batch_doc_ids: Set[str] = set()
+        seen_batch_event_ids: Set[str] = set()
 
         async with self.db.session_factory() as session:
             for raw in raw_docs:
@@ -156,22 +195,29 @@ class IntelPipelineCoordinator:
                 if is_dup:
                     continue
 
-                # Check DB uniqueness on (source_id, external_id)
-                exists_q = await session.execute(
-                    select(RawDocumentRow).where(
-                        RawDocumentRow.source_id == doc.source_id,
-                        RawDocumentRow.external_id == doc.external_id,
-                    )
-                )
-                if exists_q.scalar_one_or_none():
+                ext_key = doc.external_id[:250]
+                # Deterministic collision-free PK <= 64 chars even for long RSS/circular URLs
+                id_digest = hashlib.sha256(f"{doc.source_id}:{doc.external_id}".encode("utf-8", errors="ignore")).hexdigest()[:32]
+                doc_id = f"{doc.source_id[:24]}:{id_digest}"
+                if doc_id in seen_batch_doc_ids:
                     continue
 
-                doc_id = f"{doc.source_id}:{doc.external_id}"[:64]
+                # Check DB uniqueness on (source_id, external_id) or doc_id
+                exists_q = await session.execute(
+                    select(RawDocumentRow.id).where(
+                        RawDocumentRow.source_id == doc.source_id,
+                        RawDocumentRow.external_id == ext_key,
+                    )
+                )
+                if exists_q.scalar_one_or_none() or await session.get(RawDocumentRow, doc_id):
+                    continue
+
+                seen_batch_doc_ids.add(doc_id)
                 session.add(
                     RawDocumentRow(
                         id=doc_id,
                         source_id=doc.source_id,
-                        external_id=doc.external_id[:250],
+                        external_id=ext_key,
                         url=doc.url,
                         title=doc.title,
                         body=doc.body,
@@ -196,54 +242,66 @@ class IntelPipelineCoordinator:
                     promoted_confirmed=promoted,
                 )
 
-                existing_ev = await session.get(EventRow, event.event_id)
-                if not existing_ev:
-                    import json
+                if event.event_id not in seen_batch_event_ids:
+                    existing_ev = await session.get(EventRow, event.event_id)
+                    if not existing_ev:
+                        import json
 
-                    session.add(
-                        EventRow(
-                            id=event.event_id,
-                            type=event.type,
-                            group=event.group,
-                            scope=event.scope,
-                            symbol=event.symbol,
-                            sector=event.sector,
-                            direction=event.direction,
-                            magnitude=event.magnitude,
-                            fields_json=json.dumps(event.numeric_fields),
-                            cluster_id=event.cluster_id,
-                            tier=event.tier,
-                            n_sources=event.n_sources,
-                            published_at=event.published_at,
-                            effective_at=event.effective_at,
-                            expires_at=event.expires_at,
-                            is_rumour=event.is_rumour,
-                            source_url=event.source_url,
-                            title=event.title,
-                            classifier=event.classifier,
-                            classifier_version=event.classifier_version,
+                        seen_batch_event_ids.add(event.event_id)
+                        session.add(
+                            EventRow(
+                                id=event.event_id,
+                                type=event.type,
+                                group=event.group,
+                                scope=event.scope,
+                                symbol=event.symbol,
+                                sector=event.sector,
+                                direction=event.direction,
+                                magnitude=event.magnitude,
+                                fields_json=json.dumps(event.numeric_fields),
+                                cluster_id=event.cluster_id,
+                                tier=event.tier,
+                                n_sources=event.n_sources,
+                                published_at=event.published_at,
+                                effective_at=event.effective_at,
+                                expires_at=event.expires_at,
+                                is_rumour=event.is_rumour,
+                                source_url=event.source_url,
+                                title=event.title,
+                                classifier=event.classifier,
+                                classifier_version=event.classifier_version,
+                            )
                         )
-                    )
-                    created_events.append(event)
+                        created_events.append(event)
 
                 for target in self.fanout.affected_symbols(event):
-                    dirty_symbols.add(target.symbol)
+                    if target.relation != "market" or target.symbol in watchlist_set:
+                        eager_dirty_symbols.add(target.symbol)
 
             await session.commit()
 
-        # Broadcast new events & rescore dirty symbols
+        # Coalesced WebSocket broadcast to prevent UI polling storms on large batches
         if self.ws_broadcast and created_events:
-            for ev in created_events:
+            if len(created_events) == 1:
                 await self.ws_broadcast(
                     {
                         "type": "intel_event",
-                        "event": ev.model_dump(mode="json"),
+                        "event": created_events[0].model_dump(mode="json"),
+                    }
+                )
+            else:
+                await self.ws_broadcast(
+                    {
+                        "type": "intel_events_batch",
+                        "count": len(created_events),
+                        "symbols": sorted(eager_dirty_symbols)[:20],
+                        "latest": created_events[0].model_dump(mode="json"),
                     }
                 )
 
-        if self.scoring_callback and dirty_symbols:
+        if self.scoring_callback and eager_dirty_symbols:
             delta_thresh = float(self.config.thresholds.alerts.get("score_delta_threshold", 10.0))
-            for sym in sorted(dirty_symbols):
+            for sym in sorted(eager_dirty_symbols):
                 try:
                     cards = await self.scoring_callback(sym)
                     card_1d = cards.get("1D")
@@ -390,8 +448,6 @@ class IntelPipelineCoordinator:
             self.macro_adapter.allow_live = prev_live
 
         if self.allow_live_network:
-            import asyncio
-
             async def _bg_sync() -> None:
                 try:
                     await self.refresh_macro()
@@ -412,7 +468,7 @@ class IntelPipelineCoordinator:
                     except Exception as exc:
                         logger.debug("Initial poll %s skipped: %s", src_id, exc)
 
-            asyncio.create_task(_bg_sync())
+            self._bg_sync_task = asyncio.create_task(_bg_sync())
 
     def start(self) -> None:
         if self.scheduler is not None:
@@ -433,10 +489,14 @@ class IntelPipelineCoordinator:
                 id=f"poll_{src_def.id}",
                 max_instances=1,
                 coalesce=True,
+                misfire_grace_time=60,
             )
         self.scheduler.start()
 
     def stop(self) -> None:
+        if self._bg_sync_task is not None and not self._bg_sync_task.done():
+            self._bg_sync_task.cancel()
+            self._bg_sync_task = None
         if self.scheduler is not None:
             self.scheduler.shutdown(wait=False)
             self.scheduler = None

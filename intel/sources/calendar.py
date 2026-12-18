@@ -62,7 +62,7 @@ class CalendarAdapter(SourceAdapter):
             d = _next_trading(offset)
             events.append(
                 CalendarEvent(
-                    id=f"cal_{ev_type}_{d.isoformat()}",
+                    id=f"baseline_{ev_type.lower()}",
                     date=d,
                     time_ist=time_ist,
                     scope=scope,
