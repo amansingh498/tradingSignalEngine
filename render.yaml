@@ -1,5 +1,6 @@
-# Single-service + managed PostgreSQL Render Blueprint
-# For multi-worker horizontal scaling (API + streamer + scheduler + Redis), use docker-compose.yml.
+# Backend-on-Render + managed PostgreSQL Blueprint
+# Pair with Vercel (frontend via vercel.json) by setting API_BASE_URL in Vercel
+# and tightening CORS_ORIGINS / CORS_ORIGIN_REGEX below.
 services:
   - type: web
     name: aslan-signal-engine
@@ -17,6 +18,12 @@ services:
         value: all
       - key: RUN_MIGRATIONS
         value: "true"
+      - key: CRYPTO_EXCHANGE_ID
+        value: kucoin
+      - key: CORS_ORIGINS
+        value: https://aslansignalengine.vercel.app
+      - key: CORS_ORIGIN_REGEX
+        value: ^https://.*\.vercel\.app$
       - key: ADMIN_API_KEY
         generateValue: true
       - key: INTEL_DATABASE_URL

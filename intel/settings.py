@@ -26,6 +26,8 @@ class AppSettings(BaseModel):
     allow_synthetic_fallback: bool = True
     admin_api_key: str = ""
     cors_origins: List[str] = Field(default_factory=lambda: ["*"])
+    cors_origin_regex: str = ""
+    crypto_exchange_id: str = "binance"
     database_url: str = ""
     redis_url: str = ""
     worker_mode: Literal["all", "api", "streamer", "scheduler"] = "all"
@@ -92,6 +94,8 @@ def get_settings() -> AppSettings:
         allow_synthetic_fallback=allow_synth,
         admin_api_key=os.environ.get("ADMIN_API_KEY", "").strip(),
         cors_origins=cors_origins,
+        cors_origin_regex=os.environ.get("CORS_ORIGIN_REGEX", "").strip(),
+        crypto_exchange_id=os.environ.get("CRYPTO_EXCHANGE_ID", "binance").strip().lower() or "binance",
         database_url=db_url,
         redis_url=os.environ.get("REDIS_URL", "").strip(),
         worker_mode=worker_mode,  # type: ignore[arg-type]

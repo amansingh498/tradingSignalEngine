@@ -85,7 +85,8 @@ async def broadcast_event(message: dict) -> None:
 
 
 # Core state
-data_feed = DataFeedManager(exchange_id="binance")
+_settings = get_settings()
+data_feed = DataFeedManager(exchange_id=_settings.crypto_exchange_id)
 confluence_config = ConfluenceConfig()
 confluence_engine = ConfluenceEngine(confluence_config)
 backtester = StrategyBacktester(confluence_engine)
@@ -130,12 +131,50 @@ async def _evaluate_and_broadcast_tick(symbol: str, timeframe: str, limit: int, 
     await broadcast_event(broadcast_payload)
 
 
+async def _warmup_initial_markets() -> None:
+    """Concurrently preloads NSE watchlist & crypto caches after Uvicorn binds $PORT."""
+    sem = asyncio.Semaphore(4)
+    try:
+        rt = get_intel_runtime()
+    except Exception:
+        rt = None
+
+    async def _warm_nse(sym: str) -> None:
+        async with sem:
+            try:
+                df = await data_feed.get_candles(sym, timeframe="1d", limit=160)
+                df_ind = compute_all_indicators(df)
+                sig = confluence_engine.evaluate(df_ind, symbol=sym, timeframe="1d")
+                if sig:
+                    sig_dict = sig.model_dump()
+                    sig_dict["data_quality"] = data_feed.get_symbol_quality(sym)
+                    latest_signals[sym] = sig_dict
+                if rt is not None:
+                    await rt.compute_and_store_scorecards(sym, persist=False)
+            except Exception:
+                pass
+
+    async def _warm_crypto(sym: str) -> None:
+        async with sem:
+            try:
+                await data_feed.get_candles(sym, timeframe="15m", limit=120)
+            except Exception:
+                pass
+
+    await asyncio.gather(
+        *[_warm_nse(s) for s in DEFAULT_NSE_WATCHLIST],
+        *[_warm_crypto(s) for s in WATCHLIST_DEFAULTS.keys()],
+        return_exceptions=True,
+    )
+
+
 async def market_streaming_loop():
     """Background engine loop updating NSE equities & crypto signals every 2 seconds."""
     crypto_symbols = list(WATCHLIST_DEFAULTS.keys())
     nse_symbols = list(DEFAULT_NSE_WATCHLIST)
     tick_cycle = 0
     print("[Engine] Background streaming loop started (NSE Equities + Crypto).")
+    await _warmup_initial_markets()
 
     while True:
         try:
@@ -208,25 +247,6 @@ async def lifespan(app: FastAPI):
 
     task = None
     if run_local_streamer:
-        for sym in DEFAULT_NSE_WATCHLIST:
-            try:
-                df = await data_feed.get_candles(sym, timeframe="1d", limit=160)
-                df_ind = compute_all_indicators(df)
-                sig = confluence_engine.evaluate(df_ind, symbol=sym, timeframe="1d")
-                if sig:
-                    sig_dict = sig.model_dump()
-                    sig_dict["data_quality"] = data_feed.get_symbol_quality(sym)
-                    latest_signals[sym] = sig_dict
-                await intel_rt.compute_and_store_scorecards(sym)
-            except Exception:
-                pass
-
-        for sym in WATCHLIST_DEFAULTS.keys():
-            try:
-                await data_feed.get_candles(sym, timeframe="15m", limit=120)
-            except Exception:
-                pass
-
         task = asyncio.create_task(market_streaming_loop())
 
     yield
@@ -237,13 +257,13 @@ async def lifespan(app: FastAPI):
     await data_feed.close()
 
 
-_settings = get_settings()
 app = FastAPI(title="Aslan Trading Signal Engine", version="1.0.0", lifespan=lifespan)
 app.include_router(intel_router)
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_settings.cors_origins,
+    allow_origin_regex=_settings.cors_origin_regex or None,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
