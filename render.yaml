@@ -1,10 +1,12 @@
-# Backend-on-Render + managed PostgreSQL Blueprint
-# Pair with Vercel (frontend via vercel.json) by setting API_BASE_URL in Vercel
-# and tightening CORS_ORIGINS / CORS_ORIGIN_REGEX below.
+# 100% Free-Tier Backend Blueprint for Render (Docker, $0/month)
+# Pair with:
+#   - Database: Free external PostgreSQL (e.g., Neon free tier: 1 GB, no 30-day expiry) -> INTEL_DATABASE_URL
+#   - Frontend: Vercel Hobby ($0/month via vercel.json) -> set API_BASE_URL to your Render service URL
 services:
   - type: web
     name: aslan-signal-engine
     runtime: docker
+    plan: free
     dockerfilePath: ./Dockerfile
     healthCheckPath: /readyz
     envVars:
@@ -27,12 +29,4 @@ services:
       - key: ADMIN_API_KEY
         generateValue: true
       - key: INTEL_DATABASE_URL
-        fromDatabase:
-          name: aslan-postgres
-          property: connectionString
-
-databases:
-  - name: aslan-postgres
-    databaseName: aslan_intel
-    user: aslan
-    plan: basic-256mb
+        sync: false

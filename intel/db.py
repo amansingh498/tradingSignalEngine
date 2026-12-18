@@ -303,7 +303,11 @@ class IntelDatabase:
 
     def __init__(self, url: Optional[str] = None):
         self.url = url or get_database_url()
-        self.engine: AsyncEngine = create_async_engine(self.url, echo=False, future=True)
+        engine_kwargs: Dict[str, Any] = {"echo": False, "future": True, "pool_pre_ping": True}
+        if "postgresql" in self.url:
+            # Recycle pooled Postgres connections faster than serverless idle-suspend timeouts (e.g. Neon 5m)
+            engine_kwargs["pool_recycle"] = 240
+        self.engine: AsyncEngine = create_async_engine(self.url, **engine_kwargs)
         self.session_factory = async_sessionmaker(self.engine, expire_on_commit=False, class_=AsyncSession)
 
     async def create_tables(self) -> None:

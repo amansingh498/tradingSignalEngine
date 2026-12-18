@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 from typing import List, Literal
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pydantic import BaseModel, Field
 
@@ -53,7 +54,7 @@ class AppSettings(BaseModel):
 
 
 def normalize_database_url(raw_url: str) -> str:
-    """Normalizes Postgres URLs from PaaS providers (postgres://, sslmode=) for asyncpg."""
+    """Normalizes Postgres URLs from PaaS providers (Neon, Render, Railway) for asyncpg."""
     url = raw_url.strip()
     if not url:
         return f"sqlite+aiosqlite:///{DEFAULT_SQLITE_PATH.as_posix()}"
@@ -61,8 +62,22 @@ def normalize_database_url(raw_url: str) -> str:
         url = "postgresql+asyncpg://" + url[len("postgres://") :]
     elif url.startswith("postgresql://"):
         url = "postgresql+asyncpg://" + url[len("postgresql://") :]
-    if "postgresql+asyncpg://" in url and "sslmode=" in url:
-        url = url.replace("sslmode=", "ssl=")
+    if url.startswith("postgresql+asyncpg://") and "?" in url:
+        parts = urlsplit(url)
+        raw_params = parse_qsl(parts.query, keep_blank_values=True)
+        has_ssl = any(k == "ssl" for k, _ in raw_params)
+        cleaned: list[tuple[str, str]] = []
+        for k, v in raw_params:
+            # Neon appends libpq-only parameters (channel_binding) unsupported by asyncpg.connect()
+            if k == "channel_binding":
+                continue
+            if k == "sslmode":
+                if not has_ssl:
+                    cleaned.append(("ssl", v))
+                    has_ssl = True
+                continue
+            cleaned.append((k, v))
+        url = urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(cleaned), parts.fragment))
     return url
 
 
