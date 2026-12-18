@@ -33,14 +33,18 @@ TIMEFRAME_SECONDS = {
 
 
 class DataFeedManager:
-    def __init__(self, exchange_id: str = "binance"):
+    def __init__(self, exchange_id: str = "binance", live_ttl_seconds: float = 15.0):
         self.exchange_id = exchange_id
         self.exchange = None
         self._init_exchange()
         self.candle_cache: Dict[str, pd.DataFrame] = {}
+        self.cache_timestamps: Dict[str, float] = {}
+        self.cache_quality: Dict[str, str] = {}
+        self.live_ttl_seconds = live_ttl_seconds
         self.live_prices: Dict[str, float] = dict(WATCHLIST_DEFAULTS)
         self.symbol_quality: Dict[str, str] = {}
         self.is_synthetic_mode = False
+        self._live_retry_at: float = 0.0
         self.allow_synthetic_fallback: Optional[bool] = None
         self._equity_feed = None
 
@@ -82,7 +86,10 @@ class DataFeedManager:
 
     async def close(self):
         if self.exchange:
-            await self.exchange.close()
+            try:
+                await self.exchange.close()
+            except Exception:
+                pass
 
     def generate_synthetic_history(self, symbol: str, timeframe: str = "15m", count: int = 150) -> pd.DataFrame:
         """Generates realistic OHLCV price action with trends and volatility."""
@@ -146,23 +153,36 @@ class DataFeedManager:
                 self.live_prices[symbol.strip().upper()] = float(df.iloc[-1]["close"])
             return df
 
-        cache_key = f"{symbol}:{timeframe}"
-        
-        # If exchange is configured and not flagged as offline, attempt live fetch
-        if self.exchange and not self.is_synthetic_mode:
+        cache_key = f"{symbol}:{timeframe}:{limit}"
+        now_mono = time.monotonic()
+        cached_at = self.cache_timestamps.get(cache_key, 0.0)
+        cached_quality = self.cache_quality.get(cache_key, "SIMULATED")
+        if cache_key in self.candle_cache and (now_mono - cached_at) < self.live_ttl_seconds:
+            if cached_quality == "LIVE" or self._can_use_synthetic():
+                df = self.candle_cache[cache_key]
+                self.symbol_quality[symbol] = cached_quality
+                if len(df) > 0:
+                    self.live_prices[symbol] = float(df.iloc[-1]['close'])
+                return df
+
+        # If exchange is configured and not flagged as offline/in-cooldown, attempt live fetch
+        if self.exchange and not self.is_synthetic_mode and now_mono >= self._live_retry_at:
             try:
                 # CCXT fetch_ohlcv returns list of [timestamp, open, high, low, close, volume]
                 ohlcv = await self.exchange.fetch_ohlcv(symbol, timeframe=timeframe, limit=limit)
                 if ohlcv and len(ohlcv) >= 30:
                     df = pd.DataFrame(ohlcv, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
                     self.candle_cache[cache_key] = df
+                    self.cache_timestamps[cache_key] = now_mono
+                    self.cache_quality[cache_key] = "LIVE"
                     self.symbol_quality[symbol] = "LIVE"
+                    self._live_retry_at = 0.0
                     if len(df) > 0:
                         self.live_prices[symbol] = float(df.iloc[-1]['close'])
                     return df
             except Exception as e:
-                print(f"[DataFeed] Live fetch failed for {symbol} ({e}).")
-                self.is_synthetic_mode = True
+                print(f"[DataFeed] Live fetch failed for {symbol} ({e}). Backing off 120s.")
+                self._live_retry_at = now_mono + 120.0
 
         if not self._can_use_synthetic():
             from intel.models import LiveDataUnavailableError
@@ -178,10 +198,14 @@ class DataFeedManager:
             # Advance latest candle by generating simulated live tick
             df = self._advance_synthetic_candle(df, symbol, timeframe)
             self.candle_cache[cache_key] = df
+            self.cache_timestamps[cache_key] = now_mono
+            self.cache_quality[cache_key] = "SIMULATED"
             return df
         else:
             df = self.generate_synthetic_history(symbol, timeframe, limit)
             self.candle_cache[cache_key] = df
+            self.cache_timestamps[cache_key] = now_mono
+            self.cache_quality[cache_key] = "SIMULATED"
             return df
 
     def _advance_synthetic_candle(self, df: pd.DataFrame, symbol: str, timeframe: str) -> pd.DataFrame:

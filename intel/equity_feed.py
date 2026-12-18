@@ -62,7 +62,9 @@ NSE_SEED_PRICES: Dict[str, float] = {
     "ULTRACEMCO": 11520.0,
     "ADANIPORTS": 1245.0,
     "POWERGRID": 322.0,
-    "TATAMOTORS": 785.0,
+    "TATAMOTORS": 257.1,
+    "TMPV": 257.1,
+    "TMCV": 425.95,
     "ASIANPAINT": 2440.0,
     "WIPRO": 305.0,
     "COALINDIA": 415.0,
@@ -102,11 +104,16 @@ YF_INTERVAL_MAP = {
 }
 
 
+LEGACY_SYMBOL_MAP: Dict[str, str] = {
+    "TATAMOTORS": "TMPV",
+}
+
+
 def normalize_nse_symbol(symbol: str) -> str:
     sym = symbol.strip().upper()
     if sym.endswith(".NS") or sym.endswith(".BO"):
-        return sym[:-3]
-    return sym
+        sym = sym[:-3]
+    return LEGACY_SYMBOL_MAP.get(sym, sym)
 
 
 def to_yahoo_ticker(symbol: str, exchange: str = "NS") -> str:
@@ -124,9 +131,11 @@ class EquityFeedManager:
         allow_live: bool = True,
         live_ttl_seconds: float = 90.0,
         allow_synthetic_fallback: Optional[bool] = None,
+        failure_cooldown_seconds: float = 300.0,
     ):
         self.allow_live = allow_live
         self.live_ttl_seconds = live_ttl_seconds
+        self.failure_cooldown_seconds = failure_cooldown_seconds
         self._explicit_synthetic = allow_synthetic_fallback
         self.candle_cache: Dict[str, pd.DataFrame] = {}
         self.cache_timestamps: Dict[str, float] = {}
@@ -135,7 +144,8 @@ class EquityFeedManager:
         self.symbol_quality: Dict[str, str] = {}
         self.is_synthetic_mode = not allow_live
         self._live_fail_count = 0
-        self._failed_symbols: set[str] = set()
+        self._live_circuit_until: float = 0.0
+        self._failed_cooldowns: Dict[str, float] = {}
 
     def _can_use_synthetic(self) -> bool:
         if self._explicit_synthetic is not None:
@@ -265,33 +275,39 @@ class EquityFeedManager:
         cached_at = self.cache_timestamps.get(cache_key, 0.0)
         cached_quality = self.cache_quality.get(cache_key, "SIMULATED")
         is_fresh = cache_key in self.candle_cache and (now_mono - cached_at) < self.live_ttl_seconds
+        sym_in_cooldown = now_mono < self._failed_cooldowns.get(clean_sym, 0.0)
+        global_in_cooldown = now_mono < self._live_circuit_until
 
         if is_fresh and (cached_quality == "LIVE" or self._can_use_synthetic()):
             df = self.candle_cache[cache_key]
-            if advance_tick and (self.is_synthetic_mode or clean_sym in self._failed_symbols):
+            if advance_tick and (self.is_synthetic_mode or sym_in_cooldown or global_in_cooldown):
                 if not self._can_use_synthetic():
                     self.symbol_quality[clean_sym] = "STALE"
                     raise LiveDataUnavailableError(f"Live NSE feed unavailable for {clean_sym}")
-                df = self._advance_synthetic_tick(df, clean_sym)
-                self.candle_cache[cache_key] = df
-                self.cache_quality[cache_key] = "SIMULATED"
-                self.symbol_quality[clean_sym] = "SIMULATED"
+                if cached_quality != "LIVE":
+                    df = self._advance_synthetic_tick(df, clean_sym)
+                    self.candle_cache[cache_key] = df
+                    self.cache_quality[cache_key] = "SIMULATED"
+                    self.symbol_quality[clean_sym] = "SIMULATED"
             return df
 
-        if self.allow_live and not self.is_synthetic_mode and clean_sym not in self._failed_symbols:
+        if self.allow_live and not self.is_synthetic_mode and not global_in_cooldown and not sym_in_cooldown:
             df = await asyncio.to_thread(self._fetch_yfinance_sync, clean_sym, timeframe, limit)
             if df is not None and len(df) >= 20:
                 self._live_fail_count = 0
+                self._failed_cooldowns.pop(clean_sym, None)
+                self._live_circuit_until = 0.0
                 self.candle_cache[cache_key] = df
                 self.cache_timestamps[cache_key] = now_mono
                 self.cache_quality[cache_key] = "LIVE"
                 self.live_prices[clean_sym] = float(df.iloc[-1]["close"])
                 self.symbol_quality[clean_sym] = "LIVE"
                 return df
-            self._failed_symbols.add(clean_sym)
+            self._failed_cooldowns[clean_sym] = now_mono + self.failure_cooldown_seconds
             self._live_fail_count += 1
             if self._live_fail_count >= 4:
-                self.is_synthetic_mode = True
+                self._live_circuit_until = now_mono + self.failure_cooldown_seconds
+                self._live_fail_count = 0
 
         if not self._can_use_synthetic():
             self.symbol_quality[clean_sym] = "STALE"
