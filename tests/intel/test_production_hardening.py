@@ -305,19 +305,30 @@ async def test_bse_rss_fallback_tmpv_alias_cooldown_and_favicon(tmp_path: Path, 
 
 @pytest.mark.asyncio
 async def test_deployment_url_normalization_preflight_and_worker_health(tmp_path: Path, monkeypatch):
+    from intel.db import IntelDatabase
     from intel.settings import get_settings, normalize_database_url
     from scripts.preflight import run_preflight
     import workers
 
-    # 1. PaaS DATABASE_URL normalization (postgres://, postgresql://, sslmode -> ssl)
+    # 1. PaaS DATABASE_URL normalization (Neon/Render/Railway: postgres://, sslmode -> ssl, strip channel_binding)
     assert (
         normalize_database_url("postgres://u:p@host:5432/db?sslmode=require")
         == "postgresql+asyncpg://u:p@host:5432/db?ssl=require"
     )
     assert (
+        normalize_database_url("postgresql://u:pw@ep-x.neon.tech/neondb?sslmode=require&channel_binding=require")
+        == "postgresql+asyncpg://u:pw@ep-x.neon.tech/neondb?ssl=require"
+    )
+    assert (
         normalize_database_url("postgresql://u:p@host:5432/db")
         == "postgresql+asyncpg://u:p@host:5432/db"
     )
+    pg_db = IntelDatabase("postgresql+asyncpg://u:p@host:5432/db?ssl=require")
+    try:
+        assert pg_db.engine.pool._pre_ping is True
+        assert pg_db.engine.pool._recycle == 240
+    finally:
+        await pg_db.close()
     monkeypatch.delenv("INTEL_DATABASE_URL", raising=False)
     monkeypatch.setenv("DATABASE_URL", "postgres://u:p@host:5432/db?sslmode=require")
     assert get_settings().database_url == "postgresql+asyncpg://u:p@host:5432/db?ssl=require"
@@ -371,5 +382,8 @@ async def test_deployment_url_normalization_preflight_and_worker_health(tmp_path
         ".github/workflows/ci.yml",
     ):
         assert Path(rel).exists(), f"Missing deployment artifact: {rel}"
+    render_txt = Path("render.yaml").read_text(encoding="utf-8")
+    assert "plan: free" in render_txt
+    assert "basic-256mb" not in render_txt
     entrypoint_bytes = Path("scripts/entrypoint.sh").read_bytes()
     assert b"\r\n" not in entrypoint_bytes, "scripts/entrypoint.sh must use LF line endings"

@@ -41,7 +41,7 @@ tradingSignalEngine/
 ├── alembic/                     # Versioned async SQLAlchemy migrations (SQLite & PostgreSQL)
 ├── Dockerfile                   # Multi-stage Linux container image (entrypoint + $PORT support)
 ├── docker-compose.yml           # Postgres + Redis + migrate + api (2 workers) + streamer + scheduler
-├── render.yaml                  # Render Docker backend + managed Postgres blueprint
+├── render.yaml                  # Render Free Docker backend blueprint (pair with free Neon Postgres)
 ├── vercel.json                  # Vercel static frontend + API_BASE_URL config generator
 ├── .env.example                 # Production environment variable template
 ├── scripts/
@@ -123,7 +123,7 @@ http://127.0.0.1:8000
 
 ### Production Deployment (Render + Vercel & Docker Compose)
 
-See [deploy/DEPLOYMENT.md](deploy/DEPLOYMENT.md) for the complete **Backend on Render + Frontend on Vercel** guide (`render.yaml` + `vercel.json`), as well as the VPS Docker Compose + Caddy TLS runbook.
+See [deploy/DEPLOYMENT.md](deploy/DEPLOYMENT.md) for the **$0/month Free-Tier Render + Neon + Vercel** guide (`render.yaml` + `vercel.json`), as well as the VPS Docker Compose + Caddy TLS runbook.
 
 ```bash
 # 1. Create production environment file from template
