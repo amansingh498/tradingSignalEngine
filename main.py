@@ -10,7 +10,7 @@ from typing import Dict, List, Set, Any, Optional
 
 from fastapi import Depends, FastAPI, Request, WebSocket, WebSocketDisconnect, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -172,6 +172,19 @@ async def market_streaming_loop():
             await asyncio.sleep(2.0)
 
 
+async def _handle_pubsub_message(message: dict) -> None:
+    """Keeps API worker caches warm from Redis Pub/Sub events before WS fan-out."""
+    msg_type = message.get("type")
+    if msg_type == "TICK":
+        sym = message.get("symbol")
+        if sym:
+            if message.get("price") is not None:
+                data_feed.live_prices[sym] = float(message["price"])
+            if message.get("signal"):
+                latest_signals[sym] = message["signal"]
+    await ws_manager.broadcast(message)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
@@ -191,7 +204,7 @@ async def lifespan(app: FastAPI):
     await intel_rt.startup(start_scheduler=run_local_scheduler, initial_sync=run_local_scheduler)
 
     if settings.worker_mode == "api" and redis_bus.enabled:
-        await redis_bus.start_subscriber(ws_manager.broadcast)
+        await redis_bus.start_subscriber(_handle_pubsub_message)
 
     task = None
     if run_local_streamer:
@@ -313,6 +326,19 @@ async def root():
     return FileResponse("static/index.html")
 
 
+_FAVICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+    '<rect width="32" height="32" rx="7" fill="#06b6d4"/>'
+    '<path d="M18 4L8 18h7l-2 10 11-14h-7z" fill="#080c14"/>'
+    '</svg>'
+)
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+async def favicon():
+    return Response(content=_FAVICON_SVG, media_type="image/svg+xml")
+
+
 @app.get("/api/markets")
 async def get_markets(market: str = Query("nse")):
     """
@@ -328,10 +354,17 @@ async def get_markets(market: str = Query("nse")):
         except Exception:
             rt = None
         for sym in DEFAULT_NSE_WATCHLIST:
-            df = await data_feed.get_candles(sym, timeframe="1d", limit=30)
-            curr_price = float(df.iloc[-1]["close"]) if len(df) > 0 else NSE_SEED_PRICES.get(sym, 1000.0)
-            prev_price = float(df.iloc[-2]["close"]) if len(df) > 1 else curr_price
-            pct_change = round(((curr_price - prev_price) / prev_price) * 100.0, 2) if prev_price > 0 else 0.0
+            quality = data_feed.get_symbol_quality(sym)
+            try:
+                df = await data_feed.get_candles(sym, timeframe="1d", limit=30)
+                curr_price = float(df.iloc[-1]["close"]) if len(df) > 0 else NSE_SEED_PRICES.get(sym, 1000.0)
+                prev_price = float(df.iloc[-2]["close"]) if len(df) > 1 else curr_price
+                pct_change = round(((curr_price - prev_price) / prev_price) * 100.0, 2) if prev_price > 0 else 0.0
+                quality = data_feed.get_symbol_quality(sym)
+            except LiveDataUnavailableError:
+                curr_price = data_feed.live_prices.get(sym, NSE_SEED_PRICES.get(sym, 1000.0))
+                pct_change = 0.0
+                quality = "STALE"
 
             sig = latest_signals.get(sym)
             verdict = sig["verdict"] if sig else "NEUTRAL"
@@ -339,21 +372,24 @@ async def get_markets(market: str = Query("nse")):
 
             horizons = {}
             intel_1d = None
-            if rt:
-                cards = rt.latest_scorecards.get(sym)
-                if not cards:
-                    cards = await rt.compute_and_store_scorecards(sym)
-                intel_1d = cards.get("1D")
-                horizons = {
-                    h: {
-                        "score": cards[h].score,
-                        "verdict": cards[h].base_verdict,
-                        "full_verdict": cards[h].verdict,
-                        "confidence": cards[h].confidence,
+            if rt and quality != "STALE":
+                try:
+                    cards = rt.latest_scorecards.get(sym)
+                    if not cards:
+                        cards = await rt.compute_and_store_scorecards(sym, persist=False)
+                    intel_1d = cards.get("1D")
+                    horizons = {
+                        h: {
+                            "score": cards[h].score,
+                            "verdict": cards[h].base_verdict,
+                            "full_verdict": cards[h].verdict,
+                            "confidence": cards[h].confidence,
+                        }
+                        for h in ("1D", "1W", "2W")
+                        if h in cards
                     }
-                    for h in ("1D", "1W", "2W")
-                    if h in cards
-                }
+                except Exception:
+                    horizons = {}
 
             comp = rt.config.companies.get(sym) if rt else None
             markets.append({
@@ -362,7 +398,7 @@ async def get_markets(market: str = Query("nse")):
                 "sector": comp.sector if comp else "",
                 "market": "NSE",
                 "currency": "INR",
-                "data_quality": data_feed.get_symbol_quality(sym),
+                "data_quality": quality,
                 "price": round(curr_price, 2),
                 "change_24h": pct_change,
                 "verdict": intel_1d.base_verdict if intel_1d else verdict,
@@ -413,8 +449,8 @@ async def get_candles(symbol: str = Query("RELIANCE"), timeframe: str = Query("1
             clean_sym = normalize_nse_symbol(symbol)
             if clean_sym in rt.config.companies:
                 cards = rt.latest_scorecards.get(clean_sym)
-                if not cards:
-                    cards = await rt.compute_and_store_scorecards(clean_sym)
+                if not cards or len(cards) < 3:
+                    cards = await rt.compute_and_store_scorecards(clean_sym, persist=False)
                 intel_cards = {h: c.model_dump(mode="json") for h, c in cards.items()}
         except Exception:
             intel_cards = None
@@ -492,6 +528,7 @@ async def update_config(req: ConfigUpdateRequest):
         rt.confluence_engine = confluence_engine
         rt.scorecard_engine = ScorecardEngine(rt.config, confluence_engine)
         rt.latest_scorecards.clear()
+        rt.scorecard_cached_at.clear()
     except Exception:
         pass
     return {"status": "updated", "config": confluence_config.model_dump()}

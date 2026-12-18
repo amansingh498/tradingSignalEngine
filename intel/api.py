@@ -6,6 +6,7 @@ scheduler, scoring cache, and WebSocket push notifications.
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional
@@ -31,7 +32,7 @@ from intel.db import (
     ScorecardRow,
     ContributionRow,
 )
-from intel.equity_feed import EquityFeedManager, normalize_nse_symbol
+from intel.equity_feed import DEFAULT_NSE_WATCHLIST, EquityFeedManager, normalize_nse_symbol
 from intel.models import (
     CalendarEvent,
     Event,
@@ -102,6 +103,8 @@ class IntelRuntime:
             allow_live_network=allow_live_network,
         )
         self.latest_scorecards: Dict[str, Dict[str, Scorecard]] = {}
+        self.scorecard_cached_at: Dict[str, float] = {}
+        self._last_persisted_sig: Dict[tuple[str, str], tuple[int, str, str, float]] = {}
         self.initialized = False
 
     async def startup(self, start_scheduler: bool = True, initial_sync: bool = True) -> None:
@@ -110,6 +113,7 @@ class IntelRuntime:
         restored_hash = await self.db.load_latest_config_snapshot(self.config)
         if restored_hash:
             self.scorecard_engine = ScorecardEngine(self.config, self.confluence_engine)
+        await self.coordinator.hydrate_deduper()
         if initial_sync:
             await self.coordinator.run_initial_sync()
         if start_scheduler:
@@ -228,6 +232,8 @@ class IntelRuntime:
         symbol: str,
         horizons: Optional[List[Horizon]] = None,
         as_of: Optional[datetime] = None,
+        persist: bool = True,
+        force_persist: bool = False,
     ) -> Dict[str, Scorecard]:
         sym = normalize_nse_symbol(symbol)
         if sym not in self.config.companies:
@@ -266,39 +272,51 @@ class IntelRuntime:
             candles_1d=candles_1d,
             horizons=horizons,
         )
+        now_mono = time.monotonic()
         for card in cards.values():
             card.data_quality = data_quality  # type: ignore[assignment]
-        self.latest_scorecards[sym] = cards
+        self.latest_scorecards.setdefault(sym, {}).update(cards)
+        self.scorecard_cached_at[sym] = now_mono
 
-        # Persist scorecards & contributions
-        async with self.db.session_factory() as session:
+        # Persist changed snapshots (or >=300s heartbeat) to avoid unbounded DB write bloat
+        if persist:
+            to_store = []
             for h, card in cards.items():
-                sc_id = f"{sym}_{h}_{uuid.uuid4().hex[:10]}"
-                session.add(
-                    ScorecardRow(
-                        id=sc_id,
-                        symbol=sym,
-                        horizon=h,
-                        as_of=card.as_of,
-                        score=card.score,
-                        verdict=card.verdict,
-                        confidence=card.confidence,
-                        json=card.model_dump_json(),
-                        model_version=card.model_version,
-                        config_hash=card.config_hash,
-                    )
-                )
-                for c in card.contributions:
-                    session.add(
-                        ContributionRow(
-                            scorecard_id=sc_id,
-                            event_id=c.event_id,
-                            group=c.group,
-                            impact=c.impact,
-                            terms_json=c.model_dump_json(),
+                sig = (card.score, card.verdict, card.config_hash)
+                prev = self._last_persisted_sig.get((sym, h))
+                if force_persist or prev is None or prev[:3] != sig or (now_mono - prev[3]) >= 300.0:
+                    to_store.append((h, card, sig))
+
+            if to_store:
+                async with self.db.session_factory() as session:
+                    for h, card, sig in to_store:
+                        sc_id = f"{sym}_{h}_{uuid.uuid4().hex[:10]}"
+                        session.add(
+                            ScorecardRow(
+                                id=sc_id,
+                                symbol=sym,
+                                horizon=h,
+                                as_of=card.as_of,
+                                score=card.score,
+                                verdict=card.verdict,
+                                confidence=card.confidence,
+                                json=card.model_dump_json(),
+                                model_version=card.model_version,
+                                config_hash=card.config_hash,
+                            )
                         )
-                    )
-            await session.commit()
+                        for c in card.contributions:
+                            session.add(
+                                ContributionRow(
+                                    scorecard_id=sc_id,
+                                    event_id=c.event_id,
+                                    group=c.group,
+                                    impact=c.impact,
+                                    terms_json=c.model_dump_json(),
+                                )
+                            )
+                        self._last_persisted_sig[(sym, h)] = (*sig, now_mono)
+                    await session.commit()
 
         return cards
 
@@ -368,31 +386,36 @@ async def list_companies():
 async def intel_watchlist(symbols: Optional[str] = Query(None)):
     """Returns NSE watchlist with live/synthetic prices and 1D/1W/2W verdict chips."""
     rt = get_intel_runtime()
-    default_syms = [
-        "RELIANCE", "TCS", "HDFCBANK", "ICICIBANK", "INFY",
-        "SBIN", "LT", "SUNPHARMA", "ONGC", "BPCL", "INDIGO", "TATAMOTORS",
-    ]
     target_syms = (
         [normalize_nse_symbol(s) for s in symbols.split(",") if s.strip()]
         if symbols
-        else default_syms
+        else list(DEFAULT_NSE_WATCHLIST)
     )
     items = []
     for sym in target_syms:
         if sym not in rt.config.companies:
             continue
         cards = rt.latest_scorecards.get(sym)
-        if not cards:
-            cards = await rt.compute_and_store_scorecards(sym)
-        df_1d = await rt.equity_feed.get_candles(sym, timeframe="1d", limit=30)
-        price = float(df_1d.iloc[-1]["close"]) if len(df_1d) > 0 else rt.equity_feed.live_prices.get(sym, 0.0)
-        prev = float(df_1d.iloc[-2]["close"]) if len(df_1d) > 1 else price
-        chg_pct = round(((price - prev) / prev * 100.0) if prev > 0 else 0.0, 2)
+        try:
+            if not cards or len(cards) < 3:
+                cards = await rt.compute_and_store_scorecards(sym, persist=False)
+            df_1d = await rt.equity_feed.get_candles(sym, timeframe="1d", limit=30)
+            price = float(df_1d.iloc[-1]["close"]) if len(df_1d) > 0 else rt.equity_feed.live_prices.get(sym, 0.0)
+            prev = float(df_1d.iloc[-2]["close"]) if len(df_1d) > 1 else price
+            chg_pct = round(((price - prev) / prev * 100.0) if prev > 0 else 0.0, 2)
+            quality = rt.equity_feed.get_symbol_quality(sym)
+        except (HTTPException, LiveDataUnavailableError):
+            cards = rt.latest_scorecards.get(sym, {})
+            price = rt.equity_feed.live_prices.get(sym, 0.0)
+            chg_pct = 0.0
+            quality = "STALE"
+
         items.append(
             {
                 "symbol": sym,
                 "name": rt.config.companies[sym].name,
                 "sector": rt.config.companies[sym].sector,
+                "data_quality": quality,
                 "price": round(price, 2),
                 "change_1d_pct": chg_pct,
                 "horizons": {
@@ -414,20 +437,25 @@ async def intel_watchlist(symbols: Optional[str] = Query(None)):
 async def get_stock_scorecards(
     symbol: str,
     horizons: str = Query("1D,1W,2W"),
-    refresh: bool = Query(True),
+    refresh: bool = Query(False),
 ):
     rt = get_intel_runtime()
     sym = normalize_nse_symbol(symbol)
+    if sym not in rt.config.companies:
+        raise HTTPException(status_code=404, detail=f"Symbol '{sym}' not found in companies.csv")
     requested: List[Horizon] = [
         h.strip().upper()  # type: ignore[misc]
         for h in horizons.split(",")
         if h.strip().upper() in ("1D", "1W", "2W")
     ] or ["1D", "1W", "2W"]
 
-    if refresh or sym not in rt.latest_scorecards:
-        cards = await rt.compute_and_store_scorecards(sym, horizons=requested)
+    cached = rt.latest_scorecards.get(sym, {})
+    cache_age = time.monotonic() - rt.scorecard_cached_at.get(sym, 0.0)
+    missing = [h for h in requested if h not in cached]
+    if refresh or missing or cache_age >= 60.0:
+        cards = await rt.compute_and_store_scorecards(sym, horizons=requested, persist=refresh)
     else:
-        cards = {h: rt.latest_scorecards[sym][h] for h in requested if h in rt.latest_scorecards[sym]}
+        cards = {h: cached[h] for h in requested if h in cached}
 
     comp = rt.config.companies[sym]
     return {
@@ -445,9 +473,12 @@ async def explain_stock_score(
 ):
     rt = get_intel_runtime()
     sym = normalize_nse_symbol(symbol)
+    if sym not in rt.config.companies:
+        raise HTTPException(status_code=404, detail=f"Symbol '{sym}' not found in companies.csv")
     cards = rt.latest_scorecards.get(sym)
-    if not cards or horizon not in cards:
-        cards = await rt.compute_and_store_scorecards(sym, horizons=[horizon])
+    cache_age = time.monotonic() - rt.scorecard_cached_at.get(sym, 0.0)
+    if not cards or horizon not in cards or cache_age >= 60.0:
+        cards = await rt.compute_and_store_scorecards(sym, horizons=[horizon], persist=False)
     card = cards[horizon]
     waterfall = [
         {
@@ -699,6 +730,7 @@ async def update_intel_config(req: IntelConfigUpdateRequest):
     await rt.db.record_config_version(rt.config)
     rt.scorecard_engine = ScorecardEngine(rt.config, rt.confluence_engine)
     rt.latest_scorecards.clear()
+    rt.scorecard_cached_at.clear()
     return {
         "status": "updated",
         "config_hash": new_hash,

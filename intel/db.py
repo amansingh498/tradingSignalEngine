@@ -315,7 +315,13 @@ class IntelDatabase:
 
     async def seed_master_data(self, config: IntelConfigBundle) -> None:
         """Idempotently syncs companies, sectors, impact graph edges, sources, and config version."""
+        from sqlalchemy import func, text
+
         async with self.session_factory() as session:
+            if "postgresql" in self.url:
+                # Serialize concurrent multi-worker / container startup seeding in Postgres
+                await session.execute(text("SELECT pg_advisory_xact_lock(948271)"))
+
             # 1. Sectors
             for sector_name, betas in config.sensitivities.sectors.items():
                 existing = await session.get(SectorRow, sector_name)
@@ -325,7 +331,11 @@ class IntelDatabase:
                 else:
                     session.add(SectorRow(name=sector_name, sensitivities_json=blob))
 
-            # 2. Companies
+            # 2. Companies (sync 1:1 with companies.csv, removing renamed/delisted symbols like TATAMOTORS)
+            if config.companies:
+                await session.execute(
+                    delete(CompanyRow).where(CompanyRow.symbol.not_in(list(config.companies.keys())))
+                )
             for sym, comp in config.companies.items():
                 existing = await session.get(CompanyRow, sym)
                 meta = comp.model_dump_json()
@@ -438,7 +448,10 @@ class IntelDatabase:
                     )
                 )
 
-            await session.commit()
+            try:
+                await session.commit()
+            except Exception:
+                await session.rollback()
 
     async def record_config_version(self, config: IntelConfigBundle) -> None:
         async with self.session_factory() as session:

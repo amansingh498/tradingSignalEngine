@@ -103,11 +103,13 @@ async def run_streamer() -> None:
             if tick_cycle % 15 == 0:
                 for sym in DEFAULT_NSE_WATCHLIST:
                     try:
+                        prev_1d = intel_rt.latest_scorecards.get(sym, {}).get("1D")
                         cards = await intel_rt.compute_and_store_scorecards(sym)
+                        new_1d = cards.get("1D")
                         await bus.publish({
                             "type": "intel_score_update",
                             "symbol": sym,
-                            "delta_1d": 0,
+                            "delta_1d": (new_1d.score - prev_1d.score) if (prev_1d and new_1d) else 0,
                             "scorecards": {h: c.model_dump(mode="json") for h, c in cards.items()},
                         })
                     except Exception as exc:
