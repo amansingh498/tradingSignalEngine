@@ -173,3 +173,131 @@ def test_alembic_upgrade_head_on_clean_sqlite(tmp_path: Path):
     )
     assert res.returncode == 0, f"Alembic failed: {res.stderr}"
     assert db_file.exists()
+
+
+@pytest.mark.asyncio
+async def test_long_url_ingest_deduper_hydration_and_calendar_idempotency(tmp_path: Path):
+    from sqlalchemy import select
+    from intel.config_loader import IntelConfigBundle
+    from intel.db import CalendarEventRow, IntelDatabase, RawDocumentRow, ScorecardRow
+    from intel.models import CalendarEvent, RawDocument
+    from intel.pipeline.scheduler import IntelPipelineCoordinator
+    from intel.api import IntelRuntime
+
+    db = IntelDatabase(url=f"sqlite+aiosqlite:///{(tmp_path / 'ingest_cal.db').as_posix()}")
+    eq = EquityFeedManager(allow_live=False)
+    rt = IntelRuntime(config=IntelConfigBundle(), db=db, equity_feed=eq, allow_live_network=False)
+    await rt.startup(start_scheduler=False, initial_sync=False)
+
+    # 1. Three distinct articles sharing the same 72-char RSS URL prefix must all persist cleanly
+    prefix = "https://www.moneycontrol.com/news/business/markets/long-identical-prefix-segment/"
+    now = datetime.now(timezone.utc)
+    docs = [
+        RawDocument(
+            source_id="moneycontrol",
+            external_id=f"{prefix}article-{i}-reliance-beats-estimates.html",
+            url=f"{prefix}article-{i}.html",
+            title=f"RELIANCE Q{i} PAT beats estimates by {10 + i}%",
+            body="Reliance quarterly earnings ahead of expectations.",
+            published_at_utc=now - timedelta(minutes=i),
+        )
+        for i in (1, 2, 3)
+    ]
+    events = await rt.coordinator.ingest_documents(docs)
+    assert len(events) == 3
+
+    async with db.session_factory() as session:
+        rows = (await session.execute(select(RawDocumentRow))).scalars().all()
+        assert len(rows) == 3
+
+    # Hydrating a fresh coordinator must deduplicate those 3 already-ingested documents
+    coord2 = IntelPipelineCoordinator(config=rt.config, db=db, allow_live_network=False)
+    loaded = await coord2.hydrate_deduper()
+    assert loaded == 3
+    events_dup = await coord2.ingest_documents(docs)
+    assert len(events_dup) == 0
+
+    # 2. Legacy cal_* rows are cleaned up and baseline_* rows do not duplicate across syncs
+    async with db.session_factory() as session:
+        session.add(
+            CalendarEventRow(
+                id="cal_FNO_EXPIRY_2099-01-01",
+                date=datetime(2099, 1, 1).date(),
+                scope="market",
+                type="FNO_EXPIRY",
+                importance=2,
+                source="econ_calendar",
+                title="Legacy expiry",
+            )
+        )
+        await session.commit()
+    await rt.coordinator.sync_calendar_baseline()
+    await rt.coordinator.sync_calendar_baseline()
+    async with db.session_factory() as session:
+        cal_ids = [r.id for r in (await session.execute(select(CalendarEventRow))).scalars().all()]
+    assert not any(cid.startswith("cal_") for cid in cal_ids)
+    assert "baseline_fno_expiry" in cal_ids
+
+    # 3. Single-horizon explain must not wipe other horizons, and unchanged recomputes avoid DB bloat
+    await rt.compute_and_store_scorecards("RELIANCE")
+    await rt.compute_and_store_scorecards("RELIANCE", horizons=["1D"])
+    assert set(rt.latest_scorecards["RELIANCE"].keys()) == {"1D", "1W", "2W"}
+
+    async with db.session_factory() as session:
+        before_cnt = len((await session.execute(select(ScorecardRow))).scalars().all())
+    await rt.compute_and_store_scorecards("RELIANCE")
+    async with db.session_factory() as session:
+        after_cnt = len((await session.execute(select(ScorecardRow))).scalars().all())
+    assert after_cnt == before_cnt
+
+    await rt.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_bse_rss_fallback_tmpv_alias_cooldown_and_favicon(tmp_path: Path, monkeypatch):
+    from intel.equity_feed import normalize_nse_symbol
+    from intel.sources.bse import BseAnnouncementsAdapter
+
+    assert normalize_nse_symbol("TATAMOTORS") == "TMPV"
+    req_txt = Path("requirements.txt").read_text(encoding="utf-8")
+    assert "beautifulsoup4" in req_txt and "lxml" in req_txt
+
+    bse = BseAnnouncementsAdapter()
+    rss_xml = """<?xml version="1.0" encoding="utf-8"?>
+    <rss version="2.0"><channel><title>BSE Notices</title>
+    <item><title>Enhanced Surveillance Measure (ESM)</title>
+    <link>https://www.bseindia.com/downloads/UploadDocs/Notices/test.pdf</link>
+    <pubDate>Fri, 18 Dec 2026 14:04:09 GMT</pubDate></item>
+    </channel></rss>"""
+    docs = bse.parse_raw(rss_xml)
+    assert len(docs) == 1
+    assert "Surveillance" in docs[0].title
+
+    # EquityFeedManager uses per-symbol cooldown instead of permanent lockout
+    eq = EquityFeedManager(allow_live=True, failure_cooldown_seconds=10.0)
+    monkeypatch.setattr(eq, "_fetch_yfinance_sync", lambda *a, **k: None)
+    df1 = await eq.get_candles("RELIANCE", timeframe="1d", limit=30)
+    assert len(df1) == 30
+    assert "RELIANCE" in eq._failed_cooldowns
+    assert not eq.is_synthetic_mode
+
+    # Single failure in Base HTTP does not double-count fail_count
+    async def _fail_get(*args, **kwargs):
+        raise RuntimeError("403 Forbidden")
+
+    bse.http_get = _fail_get  # type: ignore[method-assign]
+    bse._prefer_rss_fallback = True
+    await bse.fetch()
+    assert bse.fail_count == 1
+
+    # /favicon.ico and Redis pubsub state warmup work cleanly
+    monkeypatch.setenv("INTEL_DATABASE_URL", f"sqlite+aiosqlite:///{(tmp_path / 'fav_test.db').as_posix()}")
+    monkeypatch.setenv("ENV", "dev")
+    monkeypatch.setenv("WORKER_MODE", "api")
+    import main
+
+    with TestClient(main.app) as client:
+        assert client.get("/favicon.ico").status_code == 200
+        await main._handle_pubsub_message({"type": "TICK", "symbol": "RELIANCE", "price": 1350.5, "signal": {"verdict": "BUY", "score": 35}})
+        assert main.latest_signals["RELIANCE"]["verdict"] == "BUY"
+        assert main.data_feed.live_prices["RELIANCE"] == 1350.5

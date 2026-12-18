@@ -30,6 +30,29 @@ let priceLines = [];
 let activeIntelSymbol = "RELIANCE";
 let activeExplainHorizon = "1D";
 let intelConfigCache = null;
+let intelRefreshTimer = null;
+let feedRefreshTimer = null;
+let hasAutoRunBacktest = false;
+
+function scheduleIntelRefresh(symbol = activeIntelSymbol) {
+  if (intelRefreshTimer) clearTimeout(intelRefreshTimer);
+  intelRefreshTimer = setTimeout(() => {
+    intelRefreshTimer = null;
+    if (document.getElementById("stockIntelTab").classList.contains("active")) {
+      loadStockIntel(symbol, false);
+    }
+  }, 900);
+}
+
+function scheduleFeedRefresh() {
+  if (feedRefreshTimer) clearTimeout(feedRefreshTimer);
+  feedRefreshTimer = setTimeout(() => {
+    feedRefreshTimer = null;
+    if (document.getElementById("macroHealthTab").classList.contains("active")) {
+      loadGlobalFeed();
+    }
+  }, 900);
+}
 
 const indicatorVisibility = {
   ema9: true,
@@ -186,7 +209,7 @@ function initMainChart() {
   });
 
   window.addEventListener("resize", () => {
-    if (chart && container) {
+    if (chart && container && container.clientWidth > 0 && container.clientHeight > 0) {
       chart.applyOptions({
         width: container.clientWidth,
         height: container.clientHeight,
@@ -194,7 +217,7 @@ function initMainChart() {
     }
     if (backtestChart) {
       const btContainer = document.getElementById("equityChartViewport");
-      if (btContainer) {
+      if (btContainer && btContainer.clientWidth > 0 && btContainer.clientHeight > 0) {
         backtestChart.applyOptions({
           width: btContainer.clientWidth,
           height: btContainer.clientHeight,
@@ -618,14 +641,29 @@ function connectWebSocket() {
           renderTerminalIntelCard(sym, cards);
         }
         if (sym === activeIntelSymbol && document.getElementById("stockIntelTab").classList.contains("active")) {
-          loadStockIntel(sym);
+          scheduleIntelRefresh(sym);
         }
       } else if (msg.type === "intel_event") {
         if (document.getElementById("macroHealthTab").classList.contains("active")) {
-          loadGlobalFeed();
+          scheduleFeedRefresh();
         }
-        if (document.getElementById("stockIntelTab").classList.contains("active")) {
-          loadStockIntel(activeIntelSymbol);
+        const evSym = msg.event && msg.event.symbol;
+        if (
+          document.getElementById("stockIntelTab").classList.contains("active") &&
+          (!evSym || evSym === activeIntelSymbol)
+        ) {
+          scheduleIntelRefresh(activeIntelSymbol);
+        }
+      } else if (msg.type === "intel_events_batch") {
+        if (document.getElementById("macroHealthTab").classList.contains("active")) {
+          scheduleFeedRefresh();
+        }
+        const batchSyms = msg.symbols || [];
+        if (
+          document.getElementById("stockIntelTab").classList.contains("active") &&
+          (batchSyms.length === 0 || batchSyms.includes(activeIntelSymbol))
+        ) {
+          scheduleIntelRefresh(activeIntelSymbol);
         }
       }
     } catch (err) {
@@ -666,10 +704,11 @@ async function populateIntelCompanies() {
   }
 }
 
-async function loadStockIntel(symbol) {
+async function loadStockIntel(symbol, forceRefresh = false) {
   try {
+    const refreshParam = forceRefresh ? "&refresh=true" : "&refresh=false";
     const [stockRes, explainRes, eventsRes, calRes] = await Promise.all([
-      fetch(`/api/intel/stock/${encodeURIComponent(symbol)}?horizons=1D,1W,2W`),
+      fetch(`/api/intel/stock/${encodeURIComponent(symbol)}?horizons=1D,1W,2W${refreshParam}`),
       fetch(`/api/intel/stock/${encodeURIComponent(symbol)}/explain?horizon=${activeExplainHorizon}`),
       fetch(`/api/intel/stock/${encodeURIComponent(symbol)}/events`),
       fetch(`/api/intel/calendar?symbol=${encodeURIComponent(symbol)}`),
@@ -1054,14 +1093,25 @@ document.querySelectorAll(".nav-tab-btn").forEach(tab => {
 
     if (tab.dataset.tab === "backtestTab") {
       initBacktestChart();
-      runBacktest();
+      const btContainer = document.getElementById("equityChartViewport");
+      if (backtestChart && btContainer && btContainer.clientWidth > 0 && btContainer.clientHeight > 0) {
+        backtestChart.applyOptions({ width: btContainer.clientWidth, height: btContainer.clientHeight });
+      }
+      if (!hasAutoRunBacktest) {
+        hasAutoRunBacktest = true;
+        runBacktest(true);
+      }
     } else if (tab.dataset.tab === "stockIntelTab") {
-      populateIntelCompanies().then(() => loadStockIntel(activeIntelSymbol));
+      populateIntelCompanies().then(() => loadStockIntel(activeIntelSymbol, false));
     } else if (tab.dataset.tab === "macroHealthTab") {
       loadMacroAndSourcesTab();
     } else {
       setTimeout(() => {
-        if (chart) chart.timeScale().fitContent();
+        const container = document.getElementById("tvChartViewport");
+        if (chart && container && container.clientWidth > 0 && container.clientHeight > 0) {
+          chart.applyOptions({ width: container.clientWidth, height: container.clientHeight });
+          chart.timeScale().fitContent();
+        }
       }, 50);
     }
   });
@@ -1069,7 +1119,7 @@ document.querySelectorAll(".nav-tab-btn").forEach(tab => {
 
 const refreshIntelBtn = document.getElementById("refreshIntelBtn");
 if (refreshIntelBtn) {
-  refreshIntelBtn.addEventListener("click", () => loadStockIntel(activeIntelSymbol));
+  refreshIntelBtn.addEventListener("click", () => loadStockIntel(activeIntelSymbol, true));
 }
 
 const ingestSubmitBtn = document.getElementById("ingestSubmitBtn");
@@ -1095,8 +1145,13 @@ if (ingestSubmitBtn) {
         alert("Admin Bearer key required or invalid. Set it in Strategy Rules -> Admin Bearer / API Key.");
         return;
       }
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        alert(errData.detail || `Ingest failed (HTTP ${res.status})`);
+        return;
+      }
       titleInput.value = "";
-      await loadStockIntel(activeIntelSymbol);
+      await loadStockIntel(activeIntelSymbol, true);
       await loadMarkets();
     } finally {
       ingestSubmitBtn.disabled = false;
@@ -1202,8 +1257,9 @@ if (saveConfigBtn) {
       headers: adminHeaders(),
       body: JSON.stringify(payload),
     });
-    if (r1.status === 401 || r1.status === 403 || r1.status === 503) {
-      alert("Admin Bearer key required or invalid.");
+    if (!r1.ok) {
+      const err1 = await r1.json().catch(() => ({}));
+      alert(err1.detail || `Strategy config update failed (HTTP ${r1.status}).`);
       return;
     }
 
@@ -1213,7 +1269,7 @@ if (saveConfigBtn) {
       hWeights[sl.dataset.grp] = parseFloat(sl.value);
     });
     if (Object.keys(hWeights).length > 0) {
-      await fetch("/api/intel/config", {
+      const r2 = await fetch("/api/intel/config", {
         method: "POST",
         headers: adminHeaders(),
         body: JSON.stringify({
@@ -1221,6 +1277,11 @@ if (saveConfigBtn) {
           persist: false,
         }),
       });
+      if (!r2.ok) {
+        const err2 = await r2.json().catch(() => ({}));
+        alert(err2.detail || `Intel config update failed (HTTP ${r2.status}).`);
+        return;
+      }
     }
 
     configModal.classList.remove("active");
@@ -1267,7 +1328,7 @@ function initBacktestChart() {
   });
 }
 
-async function runBacktest() {
+async function runBacktest(silentAuth = false) {
   const sym = document.getElementById("btSymbol").value;
   const tf = document.getElementById("btTimeframe").value;
   const capital = parseFloat(document.getElementById("btCapital").value || 10000);
@@ -1293,7 +1354,15 @@ async function runBacktest() {
     });
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));
-      alert(errData.detail || `Backtest failed (HTTP ${res.status})`);
+      const detail = errData.detail || `Backtest failed (HTTP ${res.status})`;
+      if (silentAuth && (res.status === 401 || res.status === 403 || res.status === 503)) {
+        const tableBody = document.getElementById("tradesTableBody");
+        if (tableBody) {
+          tableBody.innerHTML = `<tr><td colspan="7" style="text-align:center; color:var(--text-dim); padding:20px;">Set Admin Bearer Key in Strategy Rules, then click Run Technical Backtest.</td></tr>`;
+        }
+        return;
+      }
+      alert(detail);
       return;
     }
     const data = await res.json();
@@ -1395,7 +1464,7 @@ async function runIntelCalibration() {
 }
 
 const runBtBtn = document.getElementById("runBtBtn");
-if (runBtBtn) runBtBtn.addEventListener("click", runBacktest);
+if (runBtBtn) runBtBtn.addEventListener("click", () => runBacktest(false));
 
 const runIntelBtBtn = document.getElementById("runIntelBtBtn");
 if (runIntelBtBtn) runIntelBtBtn.addEventListener("click", runIntelCalibration);
