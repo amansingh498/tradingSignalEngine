@@ -9,16 +9,16 @@ An institutional-grade, multi-indicator quantitative trading signal engine and N
 ### 1. Technical Confluence Engine (`engine/`)
 * **Vectorized Indicators (`engine/indicators.py`)**: EMA (`9`, `21`, `50`, `200`), SMA (`20`, `50`), Wilder's RSI (`14`), MACD (`12/26/9`), Bollinger Bands (`20`, `2.0` std dev, Bandwidth, `%B`), ATR (`14`), Supertrend (`10`, `3.0`), Stochastic (`14/3`), and 20-period Volume SMA / Relative Volume.
 * **Confluence Evaluator (`engine/confluence.py`)**: Scores trend, momentum, volatility, and volume into a normalized **Confluence Score (`-100` to `+100`)** with verdicts (`STRONG_BUY`, `BUY`, `NEUTRAL`, `SELL`, `STRONG_SELL`), transparent trigger reasons, and ATR-based Stop-Loss / TP1 (`1.5R`) / TP2 (`2.5R`).
-* **Market Data & Streaming Hub (`engine/data_feed.py` & `main.py`)**: Streams crypto pairs via CCXT (`BTC/USDT`, `ETH/USDT`, `SOL/USDT`, `BNB/USDT`, `XRP/USDT`, `DOGE/USDT`) and routes NSE equity symbols to `intel/equity_feed.py`, with automatic synthetic fallback when offline.
+* **Market Data & Streaming Hub (`engine/data_feed.py` & `main.py`)**: Streams crypto pairs via CCXT (`BTC/USDT`, `ETH/USDT`, `SOL/USDT`, `BNB/USDT`, `XRP/USDT`, `DOGE/USDT`) with live OHLCV TTL caching (`15s`) and routes NSE equity symbols to `intel/equity_feed.py`, with cooldown auto-recovery and `ALLOW_SYNTHETIC_FALLBACK`-gated offline mode (`LIVE`, `SIMULATED`, or `STALE` circuit breaker).
 * **Technical Strategy Backtester (`engine/backtester.py`)**: Simulates historical trades with risk-based position sizing, win rate, profit factor, max drawdown, equity curve, and trade logs.
 
 ### 2. Stock Intelligence Engine (`intel/`) — NSE/BSE Equities
 Designed per [Stock Intelligence Engine (intel ) - Design Spec v1.md](Stock%20Intelligence%20Engine%20(intel%20)%20-%20Design%20Spec%20v1.md):
 * **Deterministic & Explainable**: Text becomes structured events (`classify_rules.py`, optional schema-validated `classify_llm.py`); scores across **1D**, **1W**, and **2W** NSE sessions (`09:15–15:30 IST`, `375 min/session`) are computed purely from stored events, market data, and versioned YAML/CSV config (`config_hash`).
 * **Multi-Tier Ingestion & Normalization (`intel/sources/`, `intel/pipeline/`)**:
-  * **T1 Official**: `nse_corp_ann`, `nse_data` (bhavcopy delivery %, option chain OI/PCR, FII/DII flows, board meetings, F&O ban), `bse_ann`, `company_ir` (HTML + `pdfplumber` PDF parsing), `pib`, `rbi`, `sebi`, `mospi_gst`.
-  * **T2 Media/Macro/Calendar**: `moneycontrol` & `news_general` RSS (headline + short snippet + URL only), `global_macro` (Brent, USDINR, DXY, US10Y, S&P 500, Nasdaq, India VIX, Nifty 50, Gold, Copper), `econ_calendar`, and `x_accounts` (official X API v2 gated on `X_BEARER_TOKEN`; never scraped).
-  * Rate limiting, ETag/`If-Modified-Since` caching, exponential backoff with jitter, circuit breakers, Indian number extraction (`₹ crore/lakh`, `%`, `bps`), exact + Jaccard (`≥ 0.8`) corroboration clustering, word-boundary entity resolution, and impact-graph fan-out.
+  * **T1 Official**: `nse_corp_ann` & `nse_data` (via `nseindia.in` with `nseindia.com` fallback; bhavcopy delivery %, option chain OI/PCR, FII/DII flows, board meetings, F&O ban), `bse_ann` (corporate announcements API with automatic fallback to official BSE XML notices RSS), `company_ir` (HTML + subprocess-isolated `pdfplumber` PDF parsing with byte/page/timeout caps), `pib`, `rbi`, `sebi`, `mospi_gst`.
+  * **T2 Media/Macro/Calendar**: `moneycontrol` & `news_general` RSS (headline + short snippet + URL only), `global_macro` (Brent, USDINR, DXY, US10Y, S&P 500, Nasdaq, India VIX, Nifty 50, Gold, Copper), `econ_calendar` (stable baseline checkpoints + NSE holidays), and `x_accounts` (official X API v2 gated on `X_BEARER_TOKEN` with `since_id` + daily/monthly spend caps; never scraped).
+  * Per-URL ETag/`If-Modified-Since` caching, rate limiting, exponential backoff with jitter, circuit breakers, latency tracking (`avg_lag_seconds`), Indian number extraction (`₹ crore/lakh`, `%`, `bps`), SHA-256 document IDs + DB-hydrated Jaccard (`≥ 0.8`) corroboration clustering, word-boundary entity resolution (`TATAMOTORS` auto-mapped to `TMPV`), and impact-graph fan-out.
 * **8 Factor Groups & Risk Controls (`intel/scoring/`)**:
   * **CE** (Company Events), **FU** (Fundamentals), **FL** (Ownership & Flows), **SP** (Sector & Policy), **MI** (India Macro), **GL** (Global), **SE** (News Sentiment clamped to `[-50, +50]`), and **TE** (Technical via `engine/confluence.py` without double counting).
   * Session decay, `priced_in` dampening, calendar `event_risk` confidence penalty & expected-move band widening, and hard overrides (trading halts, auditor/fraud cap `≤ -40`, ASM/T2T liquidity penalty, F&O ban, circuit limits, staleness).
@@ -36,22 +36,31 @@ Designed per [Stock Intelligence Engine (intel ) - Design Spec v1.md](Stock%20In
 
 ```text
 tradingSignalEngine/
-├── main.py                      # FastAPI app, WebSocket hub, crypto loop & /api/intel mount
-├── engine/                      # Technical indicators, confluence, data feed, backtester
+├── main.py                      # FastAPI gateway, probes (/healthz, /readyz, /metrics), WebSocket hub
+├── workers.py                   # Standalone `streamer` and `scheduler` background processes
+├── alembic/                     # Versioned async SQLAlchemy migrations (SQLite & PostgreSQL)
+├── Dockerfile                   # Multi-stage Linux container image
+├── docker-compose.yml           # Postgres + Redis + migrate + api (2 workers) + streamer + scheduler
+├── engine/                      # Technical indicators, confluence, CCXT/equity data feed, backtester
 ├── intel/
-│   ├── config/                  # Versioned YAML/CSV config (50 NSE stocks, holidays, weights, taxonomy)
-│   ├── sources/                 # T1/T2 source adapters with circuit breakers & fixture parsers
-│   ├── pipeline/                # Normalization, number extraction, dedupe, entities, rules/LLM, fanout, scheduler
+│   ├── config/                  # Versioned YAML/CSV config (50 NSE stocks incl. TMPV, holidays, weights, taxonomy)
+│   ├── sources/                 # T1/T2 source adapters, circuit breakers, per-URL ETag & pdf_worker.py
+│   ├── pipeline/                # Normalization, number extraction, DB-hydrated dedupe, entities, rules/LLM, fanout, scheduler
 │   ├── scoring/                 # 8 factor groups, aggregation, confidence/bands, overrides, explainability
 │   ├── backtest/                # Zero-look-ahead replay, Spearman IC/bucket/ablation metrics, walk-forward tuner
-│   ├── api.py                   # /api/intel APIRouter & IntelRuntime
-│   ├── config_loader.py         # Pydantic config validation & SHA-256 config_hash
-│   ├── db.py                    # SQLAlchemy 2.0 async ORM (SQLite default, Postgres-ready)
-│   ├── equity_feed.py           # NSE/BSE OHLCV feed via yfinance with synthetic fallback
+│   ├── api.py                   # /api/intel APIRouter, IntelRuntime & scorecard caching
+│   ├── config_loader.py         # Pydantic config validation, SHA-256 config_hash & immutable DB snapshots
+│   ├── db.py                    # SQLAlchemy 2.0 async ORM + Postgres advisory lock seeding
+│   ├── equity_feed.py           # NSE/BSE OHLCV feed via yfinance with cooldown recovery & synthetic gate
 │   ├── models.py                # Pydantic v2 domain models
-│   └── sessions.py              # NSE 09:15–15:30 IST trading session & holiday calendar
+│   ├── observability.py         # Structured logging (text/JSON) & Prometheus metrics registry
+│   ├── pubsub.py                # Redis Pub/Sub event bus for multi-worker WebSocket & state sync
+│   ├── security.py              # Admin Bearer / X-API-Key guard & sliding-window rate limiters
+│   ├── sessions.py              # NSE 09:15–15:30 IST trading session & holiday calendar
+│   └── settings.py              # Environment-driven configuration with fail-closed ENV=prod guards
 ├── static/                      # Web terminal frontend (index.html, styles.css, app.js, lightweight-charts.js)
-├── tests/intel/                 # Pytest verification suite & offline recorded fixtures
+├── tests/intel/                 # Pytest suite (scaffolding, factors, replay, API, production hardening) & fixtures
+├── alembic.ini
 ├── pytest.ini
 └── requirements.txt
 ```
@@ -62,18 +71,21 @@ tradingSignalEngine/
 
 ### 1. Install Dependencies & Run Server
 
+**Windows (PowerShell):**
 ```powershell
-# Activate virtual environment
 .\.venv\Scripts\Activate.ps1
-
-# Install dependencies (if setting up fresh)
 pip install -r requirements.txt
-
-# Run the FastAPI server
-.\.venv\Scripts\uvicorn.exe main:app --host 127.0.0.1 --port 8000 --reload
+.\.venv\Scripts\uvicorn.exe main:app --host 127.0.0.1 --port 8000
 ```
 
-Or run `python main.py` directly, then open:
+**Linux / macOS:**
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+uvicorn main:app --host 127.0.0.1 --port 8000
+```
+
+Then open in your browser:
 
 ```text
 http://127.0.0.1:8000
@@ -89,8 +101,10 @@ http://127.0.0.1:8000
 | `CORS_ORIGINS` | `*` (`dev`) / explicit (`prod`) | Comma-separated CORS allowlist |
 | `INTEL_DATABASE_URL` | `sqlite+aiosqlite:///intel/intel.db` | Async SQLAlchemy DB URL (PostgreSQL in prod: `postgresql+asyncpg://...`) |
 | `REDIS_URL` | unset | Enables Redis Pub/Sub event bus for multi-worker API + dedicated worker fan-out |
-| `WORKER_MODE` | `all` | Process role (`all` for local single-process, `api` for horizontally scaled gateway) |
+| `WORKER_MODE` | `all` | Process role (`all` for local single-process, `api` for horizontally scaled gateway, `streamer`, `scheduler`) |
 | `X_BEARER_TOKEN` | unset (disabled) | Enables official X API v2 polling (`since_id` + `X_DAILY_READ_CAP` + `X_MONTHLY_SPEND_CAP_USD`) |
+| `RATE_LIMIT_PER_MIN` / `BACKTEST_RATE_LIMIT_PER_MIN` | `60` / `15` | Per-IP sliding-window rate limits for mutating routes & backtests |
+| `PDF_MAX_BYTES` / `PDF_MAX_PAGES` / `PDF_TIMEOUT_SECONDS` | `10MB` / `12` / `15s` | Subprocess isolation caps (`pdf_worker.py`) for company IR PDF extraction |
 | `GEMINI_API_KEY` / `OPENAI_API_KEY` | unset (disabled) | Enables optional temperature-0 schema-validated LLM parser in `classify_llm.py` |
 
 ### Production Deployment (Docker Compose: Postgres + Redis + Workers)
@@ -115,22 +129,24 @@ The production stack includes:
 
 | Method | Endpoint | Description |
 |---|---|---|
-| `GET` | `/` | Web Trading Terminal Dashboard |
+| `GET` | `/` | Web Trading Terminal Dashboard (plus `/favicon.ico`) |
+| `GET` | `/healthz` / `/readyz` | Liveness and dependency readiness probes (DB + Redis + Intel runtime) |
+| `GET` | `/metrics` | Prometheus text metrics (`ws_clients`, data quality counts, source fail counts & lag) |
 | `GET` | `/api/markets?market=nse` | Watched symbols (`nse` default, `crypto`, or `all`) with prices, % change & Intel verdicts |
-| `GET` | `/api/candles?symbol=RELIANCE&timeframe=1d` | Historical OHLCV candles, indicators, technical signal & NSE Intel scorecards |
+| `GET` | `/api/candles?symbol=RELIANCE&timeframe=1d` | Historical OHLCV candles, indicators, technical signal & NSE Intel scorecards (`503` on `STALE` feed when fallback disabled) |
 | `GET` | `/api/signals/latest` | Latest technical confluence signals |
-| `POST` | `/api/backtest` | Run historical technical strategy backtest |
-| `GET` / `POST` | `/api/strategy/config` | Read or live-update technical confluence weights |
-| `WS` | `/ws` | Real-time feed (`SNAPSHOT`, `TICK`, `intel_event`, `intel_score_update`) |
+| `POST` | `/api/backtest` | Run historical technical strategy backtest *(admin auth in `prod`, rate-limited)* |
+| `GET` / `POST` | `/api/strategy/config` | Read or live-update technical confluence weights *(POST admin-gated in `prod`, rate-limited)* |
+| `WS` | `/ws` | Real-time feed (`SNAPSHOT`, `TICK`, `intel_event`, `intel_events_batch`, `intel_score_update`) |
 
 ### Stock Intelligence Engine (`/api/intel`)
 
 | Method | Endpoint | Description |
 |---|---|---|
 | `GET` | `/api/intel/health` | Engine status, `config_hash`, company & holiday counts |
-| `GET` | `/api/intel/companies` | List all 50 configured NSE companies |
-| `GET` | `/api/intel/watchlist` | NSE watchlist with prices and `1D`/`1W`/`2W` verdict chips |
-| `GET` | `/api/intel/stock/{symbol}` | Multi-horizon scorecards (`1D`, `1W`, `2W`) |
+| `GET` | `/api/intel/companies` | List all 50 configured NSE companies (`TATAMOTORS` mapped to `TMPV`) |
+| `GET` | `/api/intel/watchlist` | NSE watchlist with prices, `data_quality`, and `1D`/`1W`/`2W` verdict chips |
+| `GET` | `/api/intel/stock/{symbol}` | Multi-horizon scorecards (`1D`, `1W`, `2W`; pass `?refresh=true` to bypass 60s cache) |
 | `GET` | `/api/intel/stock/{symbol}/explain` | Group waterfall and top 15 formula-audited contributions |
 | `GET` | `/api/intel/stock/{symbol}/events` | Events impacting the stock (direct + sector/bellwether read-across) |
 | `GET` | `/api/intel/sector/{sector}` | Sector aggregate score, constituents, sensitivities, and policies |
@@ -138,17 +154,24 @@ The production stack includes:
 | `GET` | `/api/intel/macro` | Global & India macro board with 1D/5D z-scores and sector arrows |
 | `GET` | `/api/intel/calendar` | Upcoming 14-day corporate, macro, and holiday calendar |
 | `GET` | `/api/intel/feed` | Live watchlist event feed |
-| `GET` | `/api/intel/sources/health` | Adapter health, failure counts, and average lag |
-| `GET` / `POST` | `/api/intel/config` | Read or hot-update `weights.yaml` / `thresholds.yaml` (creates config version) |
-| `POST` | `/api/intel/ingest` | Ingest a filing/news document and rescore affected stocks |
-| `POST` | `/api/intel/backtest` | Run zero-look-ahead replay, Spearman IC, bucket table, and walk-forward tuning |
+| `GET` | `/api/intel/sources/health` | Adapter health, failure counts, and average lag (`avg_lag_seconds`) |
+| `GET` / `POST` | `/api/intel/config` | Read or update `weights.yaml` / `thresholds.yaml` via immutable DB `config_versions` *(POST admin-gated in `prod`, rate-limited)* |
+| `POST` | `/api/intel/ingest` | Ingest a filing/news document and rescore affected stocks *(admin-gated in `prod`, rate-limited)* |
+| `POST` | `/api/intel/backtest` | Run zero-look-ahead replay, Spearman IC, bucket table, and walk-forward tuning *(admin-gated in `prod`, rate-limited)* |
 
 ---
 
 ## 🧪 Running Tests
 
 ```powershell
-.\.venv\Scripts\pytest.exe tests/intel -v
+# Run full suite (22 tests: scaffolding, deterministic scoring, macro/calendar/flows, API/replay, hardening)
+.\.venv\Scripts\pytest.exe -v
+```
+
+Or on Linux / macOS:
+
+```bash
+pytest -v
 ```
 
 > **Disclaimer:** Quantitative signal intelligence is provided for research and informational purposes only. Not investment advice.
