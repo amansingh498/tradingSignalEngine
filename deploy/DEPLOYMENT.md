@@ -61,7 +61,7 @@ This repository configures `render.yaml` (`plan: free` Docker backend), free ser
 2. Open **Connect** and copy the `postgresql://...` connection string (`intel/settings.py` automatically normalizes `postgresql://`, `sslmode=`, and Neon's `channel_binding=` for `asyncpg`, while `intel/db.py` enables `pool_pre_ping=True` + 4-minute connection recycling for serverless sleep/wake cycles).
 
 ### Step 2: Deploy Free Backend on Render (`render.yaml` — $0/month)
-1. Connect https://github.com/amansingh498/aslansignalengine.git in Render (**New → Blueprint** using `render.yaml`, or **New → Web Service → Docker** selecting **Free**).
+1. Connect https://github.com/amansingh498/tradingSignalEngine.git in Render (**New → Blueprint** using `render.yaml`, or **New → Web Service → Docker** selecting **Free**).
 2. `render.yaml` provisions a `plan: free` Docker service (`Dockerfile` / `scripts/entrypoint.sh`), runs `alembic upgrade head`, binds `0.0.0.0:$PORT`, and checks `/readyz`.
 3. When prompted (or under **Environment**), paste your Neon connection string into `INTEL_DATABASE_URL` and review the other defaults:
    - `ENV=prod`
